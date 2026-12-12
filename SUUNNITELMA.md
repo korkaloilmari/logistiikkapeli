@@ -22,7 +22,8 @@ Sota ratkeaa ennen kaikkea huollolla. Hyvin huollettu rintama kestää ja etenee
 | **Pelaajan rooli** | Lohkon komentaja, joka hoitaa sekä taistelut että huollon |
 | **Päätösvalta** | Pelaaja päättää kaikesta itse, ylempää esikuntaa ei ole |
 | **Pelin kesto** | 30–60 minuuttia |
-| **Joukot** | Noin 10–20 yksikköä, kooltaan komppanian ja pataljoonan väliltä |
+| **Joukot** | Noin 10–20 kiväärijoukkuetta (noin 30 miestä kussakin) |
+| **Taistelutyyli** | Asemasota: pelaaja kaivattaa juoksuhautoja ja taistelee niistä. Liikkuminen on vapaata, mutta avomaalla, varsinkin liikkeessä, joukot ovat erittäin haavoittuvia. |
 | **Moraali** | Kyllä. Kokemusta ei ole. |
 | **Taistelu** | Automaattinen, mutta pelaaja ohjaa sijoittelua ja käskyjä ja käyttää erikoiskykyjä |
 | **Täydennys** | Joukkoja voi pyytää rajattomasti, mutta ne saapuvat viiveellä ja niiden ylläpito kuluttaa resursseja |
@@ -31,11 +32,11 @@ Sota ratkeaa ennen kaikkea huollolla. Hyvin huollettu rintama kestää ja etenee
 | **Resurssien lähteet** | Kotimaan rautatieasema kartan reunalla sekä vallattavat tuotantopaikat |
 | **Huolto kartalla** | Konkreettinen: autot ja junat ajavat kartalla, ja ne voi tuhota |
 | **Kuljetusten ohjaus** | Pelaaja luo reittejä (esim. varikko A → rintama B), joita kuljetukset ajavat automaattisesti |
-| **Rakentaminen** | Tiet, rautatiet, sillat, varikot, juoksuhaudat, piikkilankaesteet, kenttäsairaalat ja lentokentät |
+| **Rakentaminen** | Juoksuhaudat piirretään hiirellä, ja lähellä olevat omat sotilaat kaivavat ne rakennustarvikkeilla. Lisäksi tiet, rautatiet, sillat, varikot, juoksuhaudat, piikkilankaesteet, kenttäsairaalat ja lentokentät |
 | **Häirintä** | Tykistö, lentokoneet, sabotaasi, tiedustelu, siltojen räjäytys ja miinat |
 | **Ilmavoimat** | Lentokentältä tilataan tehtäviä (pommitus, tiedustelu, saattueisku), ja koneet lentävät ja palaavat itse |
 | **Sotasaalis** | Kyllä. Vallatun varikon tai saattueen tavarat saa omaan käyttöön. |
-| **Kartta** | Satunnaisesti luotu ja keskikokoinen (vieritettävä) |
+| **Kartta** | Satunnaisesti luotu, 120 × 64 ruutua (vieritettävä) |
 | **Reiluus** | Karttaa ei tasapainoteta eikä epäreiluutta hyvitetä: pelaajan on sopeuduttava |
 | **Maasto ja sää** | Maasto, sää ja vuorokaudenaika vaikuttavat liikkumiseen, taisteluun ja huoltoon |
 | **Näkyvyys** | Sodan sumu |

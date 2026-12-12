@@ -14,6 +14,71 @@ Laajuus on suunnitelman (SUUNNITELMA.md) kohdan 9 prototyyppi. Molemmat pelaajat
 - **Sodan sumu:** Asiakas piirtää **vain** `getView()`-funktion palauttamaa näkymää eikä koskaan lue `state`-oliota suoraan. Ainoa poikkeus on staattinen kartta `state.map`. Verkkoversiossa palvelin lähettää saman näkymän.
 - **Kieli:** Käyttöliittymän tekstit ovat suomeksi. Tunnisteet ovat englanniksi tai suomeksi sen mukaan, mikä alla on sovittu.
 
+## Muutos 2: asemasota (2026-12-12) – kumoaa ristiriitaiset kohdat alempana
+
+Käyttäjä tarkensi, että peli on juoksuhautasotaa eikä vapaata rynnistystä vihollista päin. Tämä osio on sitova. Toteuttajat päivittävät alempana olevat osiot vastaamaan sitä, ja nykyinen koodi muutetaan, ei kirjoiteta alusta.
+
+**Kartta:** `MAP_W = 120`, `MAP_H = 64`. Kartalla on 3–5 tuotantopaikkaa, ja jokaista tyyppiä (`maatila`, `tehdas`, `saha`) on vähintään yksi. Muuten kartan luonti toimii kuten ennen.
+
+**Kolmas resurssi: rakennustarvikkeet** (avain `tarvikkeet`, nimi "Rakennustarvikkeet").
+- `RESOURCES.keys = ['ruoka', 'ammukset', 'tarvikkeet']`.
+- Kotiasema tuottaa tarvikkeita, ja uusi tuotantopaikkatyyppi `saha` ("Mäkelän saha") tuottaa vain niitä.
+- Lastivaihtoehdot ovat `CARGO = ['kaikki', 'ruoka', 'ammukset', 'tarvikkeet']`. `kaikki` korvaa vaihtoehdon `molemmat`, ja auto lastaa siinä kolmasosan kutakin.
+- Kaikkien varastojen `stock` ja autojen `cargo` sisältävät kolme avainta.
+
+**Yksikkö on kiväärijoukkue** (tyyppi on edelleen `kind: 'jalkavaki'`, nimi "1. joukkue", vihollisen "Vihollisen joukkue").
+- Joukkueessa on 30 miestä.
+- Täysvahvuisen joukkueen laukaus tappaa noin 0.66 miestä (sama suhde vahvuuteen kuin ennen).
+- Ampuminen kuluttaa 0.15 ammusta laukaukselta ja ruokaa kuluu 0.03/s.
+- Joukkue kantaa enintään 10 ruokaa, 15 ammusta ja 10 tarviketta.
+- Moraali laskee 3.0 jokaista menetettyä miestä kohden.
+- Täydennys varikolta tapahtuu nopeudella 1/s kutakin resurssia.
+- Kantama on 5 ja näkyvyys 7.
+- Automaattinen kaivautuminen (`entrenched`) poistetaan, ja sen tilalle tulevat juoksuhaudat.
+
+**Juoksuhaudat**
+- Simulaation tilassa on `trench: Float32Array(w*h)`, jonka arvo on kaivuun edistyminen 0..1. Haudat eivät ole kenenkään omia: suojan saa jokainen, joka on haudassa.
+- `plan[p]: Uint8Array(w*h)` sisältää pelaajan suunnittelemat ruudut.
+- Komento `{ t: 'kaivaHauta', x1, y1, x2, y2 }` merkitsee suunnitelluiksi ruudut, jotka ovat 4-suuntaisesti yhtenäisellä viivalla pisteiden `floor`-ruutujen välillä.
+  - Viivan pituus on enintään 30 ruutua.
+  - Joki- ja siltaruudut sekä valmiit hautaruudut ohitetaan.
+- Komento `{ t: 'peruHauta', x1, y1, x2, y2 }` poistaa pelaajan omat suunnitelmat samalta viivalta. Jo kaivettu osa jää paikalleen.
+- `index.js` vie myös funktion `trenchLine(x1, y1, x2, y2) → [{x, y}...]`, jotta asiakas voi näyttää esikatselun täsmälleen samoista ruuduista.
+- **Kaivaminen:**
+  - Kaivaa oma joukkue, joka ei liiku eikä pakene. Se kaivaa lähintä keskeneräistä omaa suunniteltua ruutua, joka on enintään 2.5 ruudun päässä.
+  - Edistyminen on +0.05/s × (miehet/30), joten täysi joukkue kaivaa yhden ruudun 20 sekunnissa.
+  - Kaivaminen kuluttaa joukkueen kantamia tarvikkeita 2 ruutua kohden suhteessa edistymiseen. Ilman tarvikkeita ei voi kaivaa.
+  - Kun ruutu valmistuu, sen suunnitelmabitti poistuu.
+- **Suoja:** Kohteen vahinkokerroin = `lerp(COVER[maasto], 0.25, trench[ruutu])`.
+  - Jos ampuja on enintään 1.5 ruudun päässä, kerroin on vähintään 0.6, koska kyse on lähitaistelusta haudassa.
+  - Jos kohde liikkuu ja `trench < 0.5`, kerroin kerrotaan vielä 2.0:lla, koska avomaa on tappava.
+- **Liikkuminen:**
+  - Jalkaväki liikkuu valmiissa haudassa (≥ 1) nopeudella 0.7.
+  - Kuorma-auto ei pääse hautaruutuun, jonka arvo on ≥ 0.5, paitsi jos ruutu on tie.
+  - A* ottaa hautakerroksen huomioon.
+- `getView` lisää näkymään:
+  - `trench: Uint8Array(w*h)`, jossa on pelaajan viimeksi näkemä kaivuutilanne arvoina 0–255. Tieto päivittyy `vis`-ruuduissa, ja kartta muistetaan sumun alla.
+  - `plan: Uint8Array(w*h)`, jossa on vain pelaajan omat suunnitelmat.
+- Yksikön näkymäkenttä `entrenched` korvataan kentällä `inTrench`, joka on tosi, kun ruudun `trench` on ≥ 0.5. Kenttä näytetään myös vihollisen yksiköistä, koska se näkyy ulospäin.
+
+**Varikko maksaa** 30 tarviketta.
+- Tarvikkeet kulutetaan rakentajien kantamista tarvikkeista rakentamisen edetessä 1/s.
+- Rakentajia ovat omat joukkueet, jotka ovat enintään 6 ruudun päässä.
+- Rakennusaika on 30 sekuntia.
+
+**Alkutilanne ja täydennys:**
+- Kummallakin pelaajalla on 6 joukkuetta ja 3 kuorma-autoa. Joukkueet ovat täysin varustettuja, myös tarvikkeiden osalta.
+- Hautoja ei ole valmiina.
+- Kotiaseman varastossa on 300 ruokaa, 200 ammusta ja 150 tarviketta.
+- Joukkue saapuu täydennyksenä 30 sekunnissa ja kuorma-auto 25 sekunnissa.
+- Taloutta säädetään mittakaavaan niin, että 10–12 joukkueen ylläpito on tiukkaa ja huolto ratkaisee. Lopulliset tuotantoarvot kirjataan tähän.
+
+**Asiakas:**
+- T on kaivutila. Siinä vasemmalla vedetään hautaviiva (esikatselu `trenchLine`-funktiolla) ja oikealla vedetään peruutusviiva. Esc poistuu tilasta.
+- Haudat piirretään pikkusotilastyyliin: kaivettu maa on tummaa, ampumapengerrykset ovat sakaroina ja hiekkasäkit ovat reunoilla. Viereiset hautaruudut yhdistetään toisiinsa. Kesken oleva hauta on matalampi ja vaaleampi, ja suunniteltu hauta näkyy omana katkoviivana.
+- Haudassa olevat sotilaat piirretään kyyryyn ja osittain piiloon.
+- HUD näyttää kolme resurssia, lastinvalitsin kiertää neljä vaihtoehtoa ja yksikköpaneelissa näkyvät tarvikkeet.
+
 ## Koordinaatit
 
 - Simulaatio käyttää **ruutukoordinaatteja** liukulukuina. Ruudun (tx, ty) keskipiste on (tx+0.5, ty+0.5).
