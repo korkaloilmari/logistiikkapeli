@@ -400,6 +400,20 @@ export class GameScene extends Phaser.Scene {
     return this.pickStruct(tx, ty);
   }
 
+  /** Hiiren alla oleva oma joukkue (tunniste) tai null. */
+  hoverUnit(v) {
+    if (!this.ptr.inside || (this.drag && this.drag.kind !== 'box')) return null;
+    const w = this.toTile(this.ptr.sx, this.ptr.sy);
+    let best = null, bd = 1.0;
+    for (const u of v.units) {
+      if (u.owner !== v.me) continue;
+      const d = this.disp.get(u.id) || u;
+      const dist = Math.hypot(d.x - w.x, d.y - w.y);
+      if (dist < bd) { bd = dist; best = u.id; }
+    }
+    return best;
+  }
+
   pickStruct(tx, ty) {
     let best = null, bd = Infinity;
     for (const s of this.session.view().structures) {
@@ -552,10 +566,15 @@ export class GameScene extends Phaser.Scene {
     // päällyskerros: palkit, merkit, tilat, laatikko
     const gO = this.gOver;
     gO.clear();
+    // täydet palkit valituille ja hiiren alla olevalle omalle yksikölle, muille vain varoitusmerkki
+    const hover = this.hoverUnit(v);
     for (const u of v.units) {
       if (u.owner !== me || u.food === undefined) continue;
       const d = this.disp.get(u.id);
-      if (d) D.drawUnitBars(gO, u, d);
+      if (!d) continue;
+      const full = u.id === hover || (sel && sel.kind === 'own' && sel.ids.has(u.id));
+      if (full) D.drawUnitBars(gO, u, d);
+      else D.drawUnitWarning(gO, u, d, t);
     }
     this.markers = this.markers.filter((m) => D.drawMoveMarker(gO, m, t));
     this.drawModes(gO, v, structById, t);

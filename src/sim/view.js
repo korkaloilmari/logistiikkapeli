@@ -1,7 +1,14 @@
 // Pelaajakohtainen näkymä. Ei vuoda vihollisen huoltotietoja eikä sumun alla olevia yksiköitä.
 
-import { INFANTRY, VIEW } from './config.js';
+import { INFANTRY, VIEW, TRENCH, RESOURCES } from './config.js';
 import { canSee } from './game.js';
+
+const RES = RESOURCES.keys;
+function copyRes(o) {
+  const c = {};
+  for (const k of RES) c[k] = o[k];
+  return c;
+}
 
 const allVisCache = new Map();
 function allVisible(n) {
@@ -20,18 +27,21 @@ export function getView(state, player, opts) {
     ? () => true
     : (x, y) => pl.vis[Math.min(map.h - 1, Math.max(0, Math.floor(y))) * map.w + Math.min(map.w - 1, Math.max(0, Math.floor(x)))] === 1;
 
+  const trenchAt = (x, y) => state.trench[Math.min(map.h - 1, Math.max(0, Math.floor(y))) * map.w + Math.min(map.w - 1, Math.max(0, Math.floor(x)))];
+
   const units = [];
   for (const u of state.units) {
     if (u.owner === player) {
       units.push({
         id: u.id, kind: u.kind, owner: u.owner, name: u.name, x: u.x, y: u.y, men: Math.ceil(u.men), heading: u.heading,
-        morale: u.morale, food: u.food, ammo: u.ammo, state: u.state, entrenched: u.entrenched,
-        firing: time - u.lastFire < INFANTRY.firingFlash,
+        inTrench: trenchAt(u.x, u.y) >= TRENCH.inTrench,
+        morale: u.morale, food: u.food, ammo: u.ammo, supplies: u.supplies, state: u.state,
+        firing: time - u.lastFire < INFANTRY.firingFlash, digging: u.digging,
       });
     } else if (see(u.x, u.y)) {
       units.push({
-        id: u.id, kind: u.kind, owner: u.owner, name: 'Vihollisen komppania', x: u.x, y: u.y,
-        men: Math.ceil(u.men), heading: u.heading,
+        id: u.id, kind: u.kind, owner: u.owner, name: 'Vihollisen joukkue', x: u.x, y: u.y,
+        men: Math.ceil(u.men), heading: u.heading, inTrench: trenchAt(u.x, u.y) >= TRENCH.inTrench,
       });
     }
   }
@@ -41,7 +51,7 @@ export function getView(state, player, opts) {
     if (t.owner === player) {
       trucks.push({
         id: t.id, owner: t.owner, name: t.name, x: t.x, y: t.y, heading: t.heading, hp: t.hp,
-        cargo: { ruoka: t.cargo.ruoka, ammukset: t.cargo.ammukset }, route: t.route, phase: t.phase,
+        cargo: copyRes(t.cargo), route: t.route, phase: t.phase,
       });
     } else if (see(t.x, t.y)) {
       trucks.push({ id: t.id, owner: t.owner, name: 'Vihollisen kuorma-auto', x: t.x, y: t.y, heading: t.heading, hp: t.hp });
@@ -54,7 +64,7 @@ export function getView(state, player, opts) {
       structures.push({
         id: s.id, type: s.type, name: s.name, x: s.x, y: s.y, owner: s.owner, visible: true, built: s.built,
         capture: s.capture ? { by: s.capture.by, progress: s.capture.progress } : null,
-        stock: { ruoka: s.stock.ruoka, ammukset: s.stock.ammukset }, capacity: s.capacity,
+        stock: copyRes(s.stock), capacity: s.capacity,
       });
       continue;
     }
@@ -90,11 +100,21 @@ export function getView(state, player, opts) {
     }
   }
 
+  let trench;
+  if (revealAll) {
+    trench = new Uint8Array(n);
+    for (let i = 0; i < n; i++) trench[i] = Math.round(state.trench[i] * 255);
+  } else {
+    trench = new Uint8Array(pl.trenchSeen);
+  }
+
   return {
     time,
     me: player,
     winner: state.winner,
     vis: revealAll ? new Uint8Array(allVisible(n)) : new Uint8Array(pl.vis),
+    trench,                                  // viimeksi nähty hautataso 0–255 (255 = valmis)
+    plan: new Uint8Array(state.plan[player]),// vain omat suunnitelmat
     units,
     trucks,
     structures,

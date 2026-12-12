@@ -2,10 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  createGame, step, applyCommand, getView, canBuildDepot, TICK, T, MAP_W, MAP_H,
+  createGame, step, applyCommand, getView, canBuildDepot, trenchLine, TICK, T, MAP_W, MAP_H,
+  INFANTRY, TRUCK, TRENCH, DEPOT, REINFORCE, RESOURCES, CARGO, STRUCT,
 } from '../src/sim/index.js';
 import { findPath, costTable } from '../src/sim/pathfind.js';
 import { generateMap } from '../src/sim/mapgen.js';
+import { makeMoveCost, refreshTileCost } from '../src/sim/trench.js';
 
 // ---------------------------------------------------------------------------
 // Apufunktiot
@@ -20,12 +22,22 @@ function station(state, p) {
   return state.structures.find((s) => s.type === 'kotiasema' && Math.floor(s.x) === state.map.stations[p].x);
 }
 
-/** Pakottaa alueen pelloksi (vain testejä varten, ei reitinhakua tämän jälkeen). */
+/** Pakottaa alueen maastoksi (vain testejä varten). Päivittää myös liikkumisen hintataulut. */
 function paint(state, cx, cy, r, terrain = T.PELTO) {
   const { map } = state;
   for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) {
-    if (x >= 0 && y >= 0 && x < map.w && y < map.h) map.terrain[y * map.w + x] = terrain;
+    if (x >= 0 && y >= 0 && x < map.w && y < map.h) {
+      map.terrain[y * map.w + x] = terrain;
+      if (state.moveCost) refreshTileCost(state, y * map.w + x);
+    }
   }
+}
+
+/** Asettaa ruudun hautatason suoraan (vain testejä varten). */
+function setTrench(state, tx, ty, v) {
+  const i = ty * state.map.w + tx;
+  state.trench[i] = v;
+  refreshTileCost(state, i);
 }
 
 function minStructDist(state, x, y) {
@@ -80,14 +92,16 @@ test('kartta on deterministinen siemenen perusteella', () => {
   // Myös simulaatio on deterministinen samoilla komennoilla.
   for (const s of [a, b]) {
     const ids = s.units.filter((u) => u.owner === 0).map((u) => u.id);
-    applyCommand(s, 0, { t: 'liiku', ids, x: 80, y: 48 });
+    applyCommand(s, 0, { t: 'liiku', ids, x: 60, y: 32 });
+    applyCommand(s, 0, { t: 'kaivaHauta', x1: s.units[0].x + 1, y1: s.units[0].y - 3, x2: s.units[0].x + 1, y2: s.units[0].y + 3 });
     run(s, 30);
   }
   assert.equal(JSON.stringify(a.units), JSON.stringify(b.units));
+  assert.deepEqual(Array.from(a.trench), Array.from(b.trench));
   assert.equal(a.rng, b.rng);
 });
 
-test('kartan rakenne: kotiasemat, metsää noin 30 %, tuotantopaikat ja joki', () => {
+test('kartan rakenne: kotiasemat, metsää noin 30 %, tuotantopaikat (myös saha) ja joki', () => {
   for (let seed = 1; seed <= 10; seed++) {
     const { map, sites } = generateMap(seed);
     assert.equal(map.stations[0].x, 2);
@@ -98,11 +112,24 @@ test('kartan rakenne: kotiasemat, metsää noin 30 %, tuotantopaikat ja joki', (
     assert.ok(f > 0.2 && f < 0.35, `metsää ${f}`);
     assert.ok(river > map.h * 2, 'pääjoki puuttuu');
     assert.ok(bridge >= 1, 'siltaa ei ole');
-    assert.ok(sites.length >= 4 && sites.length <= 6, `tuotantopaikkoja ${sites.length}`);
+    assert.ok(sites.length >= 3 && sites.length <= 5, `tuotantopaikkoja ${sites.length}`);
     assert.ok(sites.some((s) => s.type === 'maatila'));
     assert.ok(sites.some((s) => s.type === 'tehdas'));
-    for (const s of sites) assert.match(s.name, /^\S+n (maatila|ammustehdas)$/);
+    assert.ok(sites.some((s) => s.type === 'saha'));
+    for (const s of sites) assert.match(s.name, /^\S+n (maatila|ammustehdas|saha)$/);
   }
+  const g = createGame(3);
+  assert.equal(g.map.w, 120);
+  assert.equal(g.map.h, 64);
+  const saha = g.structures.find((s) => s.type === 'saha');
+  assert.deepEqual(Object.keys(saha.stock), RESOURCES.keys);
+  // Saha tuottaa vain tarvikkeita, kun se on omistettu.
+  saha.owner = 0;
+  const before = { ...saha.stock };
+  run(g, 10);
+  assert.ok(Math.abs(saha.stock.tarvikkeet - before.tarvikkeet - 10 * STRUCT.saha.prod.tarvikkeet) < 1e-6);
+  assert.equal(saha.stock.ruoka, before.ruoka);
+  assert.equal(saha.stock.ammukset, before.ammukset);
 });
 
 test('kuorma-autolla on reitti kotiasemalta toiselle 50 siemenellä', () => {
@@ -201,9 +228,9 @@ test('ruuan loppuminen laskee moraalia, yksikkö pakenee ja lopulta antautuu', (
   assert.equal(s.units.length, 0, 'yksikkö ei antautunut');
   assert.ok(fleeDist < startDist - 3, 'pakeneva yksikkö ei liikkunut kohti omaa rakennusta');
   const texts = s.players[0].messages.map((m) => m.text);
-  assert.ok(texts.includes('1. komppania pakenee'), texts.join(' | '));
-  assert.ok(texts.includes('1. komppania antautui'), texts.join(' | '));
-  assert.ok(texts.indexOf('1. komppania pakenee') < texts.indexOf('1. komppania antautui'));
+  assert.ok(texts.includes('1. joukkue pakenee'), texts.join(' | '));
+  assert.ok(texts.includes('1. joukkue antautui'), texts.join(' | '));
+  assert.ok(texts.indexOf('1. joukkue pakenee') < texts.indexOf('1. joukkue antautui'));
   // Vihollinen ei näe yksikköä, joten se ei saa tietoa antautumisesta.
   assert.ok(!s.players[1].messages.some((m) => m.text.includes('antautui')));
 });
@@ -221,15 +248,15 @@ test('pakeneva yksikkö ei tottele ja toipuu, kun moraali nousee', () => {
   assert.equal(r.ok, false);
   run(s, 120);
   assert.equal(u.state, 'valmiina');
-  assert.ok(s.players[0].messages.some((m) => m.text === '1. komppania toipui'));
+  assert.ok(s.players[0].messages.some((m) => m.text === '1. joukkue toipui'));
 });
 
 test('yksikkö täydentää itsensä varikolta', () => {
   const s = createGame(31);
   const home = station(s, 0);
-  const u = s.units.find((x) => x.owner === 0);
-  s.units = [u];
-  // Rakennetaan varikko komppanian viereen ja merkitään valmiiksi.
+  // Kolme joukkuetta kantaa yhteensä 30 tarviketta, mikä riittää varikkoon.
+  const [u, v, w] = s.units.filter((x) => x.owner === 0);
+  s.units = [u, v, w];
   let depot = null;
   for (let dx = -6; dx <= 6 && !depot; dx++) for (let dy = -6; dy <= 6 && !depot; dy++) {
     const r = applyCommand(s, 0, { t: 'rakennaVarikko', x: u.x + dx, y: u.y + dy });
@@ -238,19 +265,24 @@ test('yksikkö täydentää itsensä varikolta', () => {
   assert.ok(depot, 'varikkoa ei voitu rakentaa');
   assert.equal(depot.built, 0);
   assert.equal(depot.name, 'Varikko 1');
-  run(s, 31);
+  for (const x of [u, v, w]) { x.x = depot.x + 2; x.y = depot.y; }
+  run(s, 30.05);
   assert.equal(depot.built, 1);
   assert.ok(s.players[0].messages.some((m) => m.text === 'Varikko 1 valmistui'));
+  s.units = [u];
 
-  depot.stock.ruoka = 100; depot.stock.ammukset = 100;
+  depot.stock.ruoka = 100; depot.stock.ammukset = 100; depot.stock.tarvikkeet = 100;
   u.x = depot.x + 1; u.y = depot.y; u.path = null;
-  u.food = 0; u.ammo = 0;
+  u.food = 0; u.ammo = 0; u.supplies = 0;
   run(s, 5);
-  assert.ok(u.food > 13 && u.food <= 15 + 1e-9, `ruoka ${u.food}`);
-  assert.ok(u.ammo > 14 && u.ammo <= 15 + 1e-9, `ammukset ${u.ammo}`);
+  // 1/s kutakin resurssia (ruokaa myös kuluu vähän).
+  assert.ok(u.food > 4.7 && u.food <= 5 + 1e-9, `ruoka ${u.food}`);
+  assert.ok(u.ammo > 4.9 && u.ammo <= 5 + 1e-9, `ammukset ${u.ammo}`);
+  assert.ok(u.supplies > 4.9 && u.supplies <= 5 + 1e-9, `tarvikkeet ${u.supplies}`);
   assert.ok(Math.abs(depot.stock.ammukset - (100 - u.ammo)) < 1e-6);
-  run(s, 20);
-  assert.ok(Math.abs(u.ammo - 40) < 1e-6, 'ammukset eivät täyttyneet');
+  run(s, 12);
+  assert.ok(Math.abs(u.ammo - INFANTRY.maxAmmo) < 1e-6, 'ammukset eivät täyttyneet');
+  assert.ok(Math.abs(u.supplies - INFANTRY.maxSupplies) < 1e-6, 'tarvikkeet eivät täyttyneet');
   // Kotiasema ei täydennä yksikköä yli 3 ruudun päästä.
   u.x = home.x + 6; u.y = home.y; u.food = 0;
   depot.stock.ruoka = 0;
@@ -271,7 +303,7 @@ test('reitillä kulkeva auto siirtää tavaraa varastosta toiseen', () => {
   assert.ok(depot);
   depot.built = 1;
   s.units = []; // ei kulutusta varikolta
-  const r = applyCommand(s, 0, { t: 'uusiReitti', mista: home.id, minne: depot.id, lasti: 'molemmat' });
+  const r = applyCommand(s, 0, { t: 'uusiReitti', mista: home.id, minne: depot.id, lasti: 'kaikki' });
   assert.ok(r.ok);
   assert.ok(applyCommand(s, 0, { t: 'muutaReitti', reitti: r.id, autoja: 2 }).ok);
   const phases = new Set();
@@ -283,23 +315,76 @@ test('reitillä kulkeva auto siirtää tavaraa varastosta toiseen', () => {
   assert.equal(route.kaytossa, 2);
   assert.equal(route.blocked, false);
   for (const ph of ['lastaamaan', 'lastaa', 'viemassa', 'purkaa']) assert.ok(phases.has(ph), `vaihe ${ph} puuttuu`);
-  assert.ok(depot.stock.ruoka >= 40, `ruokaa varikolla ${depot.stock.ruoka}`);
-  assert.ok(depot.stock.ammukset >= 40, `ammuksia varikolla ${depot.stock.ammukset}`);
+  // Lasti 'kaikki': kolmasosa kutakin resurssia.
+  for (const k of RESOURCES.keys) assert.ok(depot.stock[k] >= TRUCK.capacity / 3 - 1e-6, `${k} varikolla ${depot.stock[k]}`);
+  for (const t of s.trucks) for (const k of RESOURCES.keys) assert.ok(t.cargo[k] <= TRUCK.capacity / 3 + 1e-6);
   // Kokonaismäärä säilyy: kotiaseman tuotanto = varastot + lastit.
-  const total = home.stock.ruoka + depot.stock.ruoka + s.trucks.reduce((a, t) => a + t.cargo.ruoka, 0);
-  assert.ok(Math.abs(total - (300 + 1.2 * s.time)) < 0.5, `ruokaa hävisi tai syntyi: ${total}`);
+  for (const k of RESOURCES.keys) {
+    const total = home.stock[k] + depot.stock[k] + s.trucks.reduce((a, t) => a + t.cargo[k], 0);
+    const expect = Math.min(STRUCT.kotiasema.capacity, { ruoka: 300, ammukset: 200, tarvikkeet: 150 }[k] + STRUCT.kotiasema.prod[k] * s.time);
+    assert.ok(Math.abs(total - expect) < 0.5, `${k} hävisi tai syntyi: ${total} vs ${expect}`);
+  }
 
   // Lasti vain ammuksia.
   assert.ok(applyCommand(s, 0, { t: 'muutaReitti', reitti: r.id, lasti: 'ammukset', autoja: 1 }).ok);
   const food0 = depot.stock.ruoka;
   run(s, 120);
-  assert.ok(depot.stock.ruoka <= food0 + 40.01, 'ruokaa kuljetettiin vaikka lasti oli ammukset');
+  assert.ok(depot.stock.ruoka <= food0 + TRUCK.capacity + 0.01, 'ruokaa kuljetettiin vaikka lasti oli ammukset');
   assert.equal(s.routes[0].kaytossa, 1);
 
   // Reitin poisto vapauttaa autot.
   assert.ok(applyCommand(s, 0, { t: 'poistaReitti', reitti: r.id }).ok);
   step(s, TICK);
   assert.ok(s.trucks.filter((t) => t.owner === 0).every((t) => t.route === null && t.phase === 'vapaa'));
+});
+
+test('lasti kaikki: auto tuo vain tarvittavaa, eikä ylijäämä estä seuraavaa kierrosta', () => {
+  const s = createGame(99);
+  const home = station(s, 0);
+  const u = s.units.find((x) => x.owner === 0);
+  let depot = null;
+  for (let dx = 0; dx <= 6 && !depot; dx++) for (let dy = -6; dy <= 6 && !depot; dy++) {
+    const r = applyCommand(s, 0, { t: 'rakennaVarikko', x: u.x + dx, y: u.y + dy });
+    if (r.ok) depot = s.structures.find((x) => x.id === r.id);
+  }
+  assert.ok(depot);
+  depot.built = 1;
+  s.units = [];
+  // Ruokaa ja tarvikkeita täynnä, ammukset lopussa.
+  depot.stock.ruoka = depot.capacity; depot.stock.ammukset = 0; depot.stock.tarvikkeet = depot.capacity;
+  const r = applyCommand(s, 0, { t: 'uusiReitti', mista: home.id, minne: depot.id });
+  assert.ok(r.ok);
+  assert.equal(s.routes[0].lasti, 'kaikki');
+  step(s, TICK);
+  const tr = s.trucks.find((t) => t.route === r.id);
+  assert.ok(tr);
+  const food0 = home.stock.ruoka;
+  let maxFood = 0, maxSup = 0, maxAmmo = 0;
+  for (let i = 0; i < 900; i++) {
+    step(s, TICK);
+    for (const t of s.trucks) { maxFood = Math.max(maxFood, t.cargo.ruoka); maxSup = Math.max(maxSup, t.cargo.tarvikkeet); }
+    maxAmmo = Math.max(maxAmmo, tr.cargo.ammukset);
+  }
+  assert.equal(maxFood, 0, 'ruokaa kuljetettiin turhaan');
+  assert.equal(maxSup, 0, 'tarvikkeita kuljetettiin turhaan');
+  assert.ok(maxAmmo > TRUCK.capacity - 1e-6, `ammuksia kuormassa enintään ${maxAmmo}, ei koko lastitilaa`);
+  assert.ok(depot.stock.ammukset >= TRUCK.capacity - 1e-6, `ammuksia varikolla ${depot.stock.ammukset}`);
+  assert.ok(home.stock.ruoka >= food0, 'kotiaseman ruokaa otettiin');
+
+  // Kyytiin jäänyt ylijäämä: auto purkaa mahtuvan, lähtee heti ja lastaa vapaaseen tilaan tarvittavaa.
+  depot.stock.ammukset = 0;
+  tr.cargo.ruoka = 8; tr.cargo.ammukset = 4; tr.cargo.tarvikkeet = 0;
+  tr.x = depot.x; tr.y = depot.y; tr.path = null; tr.phase = 'purkaa'; tr.stall = 0;
+  let ticks = 0;
+  while (tr.phase === 'purkaa' && ticks < 100) { step(s, TICK); ticks++; }
+  assert.ok(ticks <= 6, `purku ja lähtö kesti ${ticks} askelta (auto jäi odottamaan, vaikka mitään ei mahtunut)`);
+  assert.equal(tr.phase, 'lastaamaan');
+  assert.equal(tr.cargo.ammukset, 0);
+  assert.equal(tr.cargo.ruoka, 8);
+  for (let i = 0; i < 600 && tr.phase !== 'viemassa'; i++) step(s, TICK);
+  assert.equal(tr.phase, 'viemassa');
+  assert.equal(tr.cargo.ruoka, 8, 'ruokaa lastattiin lisää');
+  assert.ok(Math.abs(tr.cargo.ammukset - (TRUCK.capacity - 8)) < 1e-6, `ammuksia ${tr.cargo.ammukset}`);
 });
 
 // ---------------------------------------------------------------------------
@@ -313,7 +398,7 @@ function duel(seed) {
   s.units = [a, b];
   // Paikka kaukana rakennuksista, jottei täydennys tai valtaus sotke laskuja.
   let cx = 40, cy = 20;
-  outer: for (cy = 12; cy < s.map.h - 12; cy += 3) for (cx = 25; cx < 70; cx += 3) if (minStructDist(s, cx, cy) > 12) break outer;
+  outer: for (cy = 10; cy < s.map.h - 10; cy += 3) for (cx = 20; cx < 100; cx += 3) if (minStructDist(s, cx, cy) > 12) break outer;
   paint(s, cx, cy, 6);
   a.x = cx - 1.5; a.y = cy + 0.5; b.x = cx + 2.5; b.y = cy + 0.5;
   assert.ok(minStructDist(s, a.x, a.y) > 5 && minStructDist(s, b.x, b.y) > 5);
@@ -327,11 +412,12 @@ test('tulitaistelu kuluttaa ammuksia ja aiheuttaa tappioita', () => {
     step(s, TICK);
     shots += s.effects.filter((e) => e.type === 'laukaus' && e.time === s.time).length;
   }
-  assert.ok(a.ammo < 40 && b.ammo < 40, `ammukset ${a.ammo} ${b.ammo}`);
-  assert.ok(a.men < 100 && b.men < 100, `miehet ${a.men} ${b.men}`);
+  assert.ok(a.ammo < 15 && b.ammo < 15, `ammukset ${a.ammo} ${b.ammo}`);
+  assert.ok(a.men < 30 && b.men < 30, `miehet ${a.men} ${b.men}`);
   assert.ok(shots >= 16, `laukauksia ${shots}`);
-  // 15 s / 1.5 s ≈ 10 laukausta kumpikin, 0.5 ammusta kukin.
-  assert.ok(Math.abs((40 - a.ammo) - 0.5 * Math.round((40 - a.ammo) / 0.5)) < 1e-9);
+  // 15 s / 1.5 s ≈ 10 laukausta kumpikin, 0.15 ammusta kukin.
+  const used = 15 - a.ammo;
+  assert.ok(Math.abs(used - 0.15 * Math.round(used / 0.15)) < 1e-9, `ammuksia kului ${used}`);
   assert.ok(a.morale < 80 || b.morale < 80);
   assert.ok(a.state === 'taistelee' || a.state === 'pakenee');
   const v = getView(s, 0);
@@ -342,8 +428,8 @@ test('ammukseton yksikkö ei ammu', () => {
   const { s, a, b } = duel(6);
   a.ammo = 0;
   run(s, 15);
-  assert.equal(b.men, 100, 'ammukseton yksikkö ampui');
-  assert.ok(a.men < 100, 'vihollinen ei ampunut');
+  assert.equal(b.men, 30, 'ammukseton yksikkö ampui');
+  assert.ok(a.men < 30, 'vihollinen ei ampunut');
   assert.equal(a.ammo, 0);
   assert.ok(!s.effects.some((e) => e.owner === 0 && e.type === 'laukaus'));
 });
@@ -425,8 +511,10 @@ test('getView piilottaa sumun alla olevat viholliset ja vihollisen varastot', ()
   assert.ok(v.units.every((u) => u.owner === 0), 'sumun alla oleva vihollinen näkyi');
   assert.ok(v.trucks.every((t) => t.owner === 0));
   const own = v.units[0];
-  for (const k of ['morale', 'food', 'ammo', 'state', 'entrenched', 'firing', 'name']) assert.ok(k in own, k);
-  assert.equal(own.name, '1. komppania');
+  for (const k of ['morale', 'food', 'ammo', 'supplies', 'state', 'inTrench', 'firing', 'name']) assert.ok(k in own, k);
+  assert.ok(!('entrenched' in own));
+  assert.equal(own.name, '1. joukkue');
+  for (const k of RESOURCES.keys) assert.ok(k in v.trucks[0].cargo, k);
   const ownTruck = v.trucks[0];
   for (const k of ['cargo', 'route', 'phase', 'name']) assert.ok(k in ownTruck, k);
 
@@ -450,8 +538,13 @@ test('getView piilottaa sumun alla olevat viholliset ja vihollisen varastot', ()
   v = getView(s, 0);
   const eb = v.units.find((x) => x.id === b.id);
   assert.ok(eb, 'näkyvä vihollinen puuttui');
-  for (const k of ['morale', 'food', 'ammo', 'state', 'entrenched', 'firing']) assert.ok(!(k in eb), `vuoti ${k}`);
-  assert.notEqual(eb.name, b.name);
+  for (const k of ['morale', 'food', 'ammo', 'supplies', 'state', 'firing', 'digging']) assert.ok(!(k in eb), `vuoti ${k}`);
+  assert.equal(eb.name, 'Vihollisen joukkue');
+  assert.equal(eb.inTrench, false);
+  // inTrench näkyy myös vihollisesta.
+  setTrench(s, 42, 20, 0.5);
+  assert.equal(getView(s, 0).units.find((x) => x.id === b.id).inTrench, true);
+  setTrench(s, 42, 20, 0);
 
   // Metsäsääntö: metsässä 6 ruudun päässä ei näy, 2 ruudun päässä näkyy.
   paint(s, 42, 20, 1, T.METSA);
@@ -492,7 +585,7 @@ test('viholliset kaukana sumun alla ja efektit karsitaan', () => {
   assert.ok(v.effects.length > 0);
   assert.ok(v.effects.every((e) => e.time >= s.time - 1.0 - 1e-9));
   // Siirretään vihollinen kauas: sen laukaukset eivät enää näy.
-  b.x = 140.5; b.y = 80.5;
+  b.x = 110.5; b.y = 58.5;
   a.x = 10.5;
   run(s, 1.2);
   const v2 = getView(s, 0);
@@ -543,14 +636,304 @@ test('täydennyspyyntö saapuu kotiasemalle', () => {
   assert.equal(v.queue.length, 2);
   assert.equal(getView(s, 1).queue.length, 0);
   const trucks0 = s.trucks.length, units0 = s.units.length;
+  assert.equal(REINFORCE.kuormaauto, 25);
+  assert.equal(REINFORCE.jalkavaki, 30);
   run(s, 25.05);
   assert.equal(s.trucks.length, trucks0 + 1);
-  run(s, 15.05);
+  assert.equal(s.units.length, units0);
+  run(s, 5.05);
   assert.equal(s.units.length, units0 + 1);
   const texts = s.players[0].messages.map((m) => m.text);
   assert.ok(texts.includes('Kuorma-auto 4 saapui kotiasemalle'), texts.join('|'));
-  assert.ok(texts.includes('5. komppania saapui kotiasemalle'), texts.join('|'));
+  assert.ok(texts.includes('7. joukkue saapui kotiasemalle'), texts.join('|'));
   assert.ok(s.players[0].messages.every((m, i, arr) => i === 0 || m.n > arr[i - 1].n));
+});
+
+// ---------------------------------------------------------------------------
+// Juoksuhaudat
+// ---------------------------------------------------------------------------
+
+test('trenchLine on 4-yhtenäinen, katkeaa 30 ruutuun ja kaivaHauta ohittaa joen', () => {
+  const cases = [[0, 0, 5, 3], [10.7, 4.2, 3.1, 9.9], [5, 5, 5, 5], [2, 9, 2, 1], [0, 0, 12, 0], [3, 3, -4, -6]];
+  for (const [x1, y1, x2, y2] of cases) {
+    const line = trenchLine(x1, y1, x2, y2);
+    assert.deepEqual(line[0], { x: Math.floor(x1), y: Math.floor(y1) });
+    assert.deepEqual(line[line.length - 1], { x: Math.floor(x2), y: Math.floor(y2) });
+    assert.equal(line.length, Math.abs(Math.floor(x2) - Math.floor(x1)) + Math.abs(Math.floor(y2) - Math.floor(y1)) + 1);
+    for (let k = 1; k < line.length; k++) {
+      assert.equal(Math.abs(line[k].x - line[k - 1].x) + Math.abs(line[k].y - line[k - 1].y), 1, `ei 4-yhtenäinen: ${JSON.stringify(line)}`);
+    }
+    assert.equal(new Set(line.map((c) => c.x + ',' + c.y)).size, line.length, 'sama ruutu kahdesti');
+  }
+  // Pitkä viiva katkaistaan 30 ruutuun alusta lukien.
+  const long = trenchLine(0, 0, 40, 30);
+  assert.equal(long.length, TRENCH.maxLine);
+  assert.deepEqual(long[0], { x: 0, y: 0 });
+  assert.deepEqual(trenchLine(NaN, 0, 1, 1), []);
+
+  // Komento: joki- ja siltaruudut ohitetaan, muut viivan ruudut suunnitellaan.
+  const s = createGame(42);
+  const { map } = s;
+  const y = 20;
+  let rx = -1;
+  for (let x = 0; x < map.w; x++) if (map.terrain[y * map.w + x] === T.JOKI) { rx = x; break; }
+  assert.ok(rx > 0, 'jokea ei löytynyt');
+  map.terrain[y * map.w + rx + 1] = T.SILTA;
+  const r = applyCommand(s, 0, { t: 'kaivaHauta', x1: rx - 5.5, y1: y + 0.5, x2: rx + 8.5, y2: y + 0.5 });
+  assert.ok(r.ok, r.error);
+  const line = trenchLine(rx - 5.5, y + 0.5, rx + 8.5, y + 0.5);
+  let planned = 0, skipped = 0;
+  for (const c of line) {
+    const i = c.y * map.w + c.x;
+    const t = map.terrain[i];
+    if (t === T.JOKI || t === T.SILTA) { assert.equal(s.plan[0][i], 0, 'joki tai silta suunniteltiin'); skipped++; }
+    else { assert.equal(s.plan[0][i], 1); planned++; }
+  }
+  assert.ok(skipped >= 2 && planned >= 10, `${planned} / ${skipped}`);
+  assert.equal(s.plan[1].reduce((a, v) => a + v, 0), 0, 'suunnitelma vuoti toiselle pelaajalle');
+  // Näkymässä vain omat suunnitelmat.
+  assert.equal(getView(s, 0).plan.reduce((a, v) => a + v, 0), planned);
+  assert.equal(getView(s, 1).plan.reduce((a, v) => a + v, 0), 0);
+
+  // Valmis hautaruutu ohitetaan; pelkkää jokea sisältävä viiva hylätään.
+  const done = line.find((c) => map.terrain[c.y * map.w + c.x] === T.PELTO || map.terrain[c.y * map.w + c.x] === T.METSA);
+  applyCommand(s, 1, { t: 'peruHauta', x1: 0, y1: 0, x2: 0, y2: 0 });
+  setTrench(s, done.x, done.y, 1);
+  assert.ok(applyCommand(s, 1, { t: 'kaivaHauta', x1: done.x, y1: done.y, x2: done.x + 1, y2: done.y }).ok);
+  assert.equal(s.plan[1][done.y * map.w + done.x], 0, 'valmis ruutu suunniteltiin');
+  const rv = applyCommand(s, 1, { t: 'kaivaHauta', x1: rx + 0.5, y1: y + 0.5, x2: rx + 0.5, y2: y + 0.5 });
+  assert.equal(rv.ok, false);
+  assert.equal(typeof rv.error, 'string');
+
+  // peruHauta poistaa vain omat suunnitelmat samalta viivalta.
+  applyCommand(s, 1, { t: 'kaivaHauta', x1: rx - 5.5, y1: y + 0.5, x2: rx - 2.5, y2: y + 0.5 });
+  assert.ok(applyCommand(s, 0, { t: 'peruHauta', x1: rx - 5.5, y1: y + 0.5, x2: rx + 8.5, y2: y + 0.5 }).ok);
+  assert.equal(s.plan[0].reduce((a, v) => a + v, 0), 0);
+  assert.ok(s.plan[1].reduce((a, v) => a + v, 0) >= 3, 'peruHauta poisti vastapuolen suunnitelmat');
+
+  // Virheelliset komennot.
+  assert.equal(applyCommand(s, 0, { t: 'kaivaHauta', x1: 'a', y1: 0, x2: 1, y2: 1 }).ok, false);
+  assert.equal(applyCommand(s, 0, { t: 'kaivaHauta', x1: -1, y1: 0, x2: 1, y2: 1 }).ok, false);
+  assert.equal(applyCommand(s, 0, { t: 'kaivaHauta', x1: 1, y1: 1, x2: map.w, y2: 1 }).ok, false);
+  assert.equal(applyCommand(s, 0, { t: 'peruHauta', x1: 1, y1: 1 }).ok, false);
+});
+
+test('kaivaminen etenee, kuluttaa tarvikkeita ja pysähtyy ilman niitä', () => {
+  const { s, a, cx, cy } = duel(21);
+  s.units = [a];
+  a.x = cx + 0.5; a.y = cy + 0.5; a.path = null;
+  const { w } = s.map;
+  const t1 = cy * w + cx + 1, t2 = cy * w + cx + 2, t3 = cy * w + cx + 3;
+  assert.ok(applyCommand(s, 0, { t: 'kaivaHauta', x1: cx + 1.5, y1: cy + 0.5, x2: cx + 3.5, y2: cy + 0.5 }).ok);
+  assert.equal(a.supplies, INFANTRY.maxSupplies);
+  run(s, 10);
+  // Lähin ruutu ensin: täysi joukkue tekee 0.05/s.
+  assert.ok(Math.abs(s.trench[t1] - 0.5) < 1e-3, `edistyminen ${s.trench[t1]}`);
+  assert.equal(s.trench[t2], 0);
+  assert.ok(Math.abs(a.supplies - (INFANTRY.maxSupplies - 1)) < 1e-3, `tarvikkeet ${a.supplies}`);
+  assert.equal(a.state, 'kaivaa');
+  assert.equal(getView(s, 0).units[0].state, 'kaivaa');
+  assert.equal(getView(s, 0).units[0].digging, true);
+  run(s, 10.5);
+  assert.equal(s.trench[t1], 1, 'ruutu ei valmistunut 20 sekunnissa');
+  assert.equal(s.plan[0][t1], 0, 'valmiin ruudun suunnitelmabitti jäi');
+  assert.ok(s.trench[t2] > 0, 'kaivu ei siirtynyt seuraavaan ruutuun');
+  run(s, 20);
+  assert.equal(s.trench[t2], 1);
+  assert.ok(Math.abs(a.supplies - (INFANTRY.maxSupplies - 2 * TRENCH.suppliesPerTile)) < 1e-3, `tarvikkeet ${a.supplies}`);
+  // Kolmas ruutu on yli 2.5 ruudun päässä.
+  run(s, 5);
+  assert.equal(s.trench[t3], 0);
+  assert.equal(s.plan[0][t3], 1);
+  assert.equal(a.state, 'valmiina');
+
+  // Ilman tarvikkeita ei kaiveta.
+  a.x = cx + 2.5; a.supplies = 0;
+  run(s, 5);
+  assert.equal(s.trench[t3], 0, 'kaivettiin ilman tarvikkeita');
+  // Puolivahvuinen joukkue kaivaa puolella nopeudella, ja tarvikkeiden loppuminen pysäyttää kaivun.
+  a.men = 15; a.supplies = 0.5;
+  run(s, 10);
+  assert.ok(Math.abs(s.trench[t3] - 0.25) < 1e-3, `puolivahvuinen ${s.trench[t3]}`);
+  assert.ok(a.supplies < 1e-9);
+  run(s, 5);
+  assert.ok(Math.abs(s.trench[t3] - 0.25) < 1e-3, 'kaivu jatkui tarvikkeiden loputtua');
+  // Liikkuva joukkue ei kaiva.
+  a.supplies = 10;
+  applyCommand(s, 0, { t: 'liiku', ids: [a.id], x: cx - 4.5, y: cy + 0.5 });
+  const before = s.trench[t3];
+  run(s, 2);
+  assert.equal(s.trench[t3], before);
+});
+
+/** Yksi laukaus a → b samalla satunnaisluvulla. Palauttaa b:n menetykset. */
+function oneShot(setup) {
+  const d = duel(31);
+  const { s, a, b } = d;
+  b.ammo = 0; b.cooldown = 99; a.cooldown = 0;
+  setup(d);
+  step(s, TICK);
+  return 30 - b.men;
+}
+
+test('hauta vähentää otettua vahinkoa ja liike avomaalla lisää sitä', () => {
+  const base = oneShot(() => {});
+  assert.ok(base > 0.3, `perusvahinko ${base}`);
+  const tb = (d) => setTrench(d.s, Math.floor(d.b.x), Math.floor(d.b.y), 1);
+  const move = (d) => { d.b.path = [d.b.x + 3, d.b.y]; d.b.pathI = 0; };
+  const near = (r, x, msg) => assert.ok(Math.abs(r - x) < 1e-6, `${msg}: ${r} vs ${x}`);
+  near(oneShot(tb) / base, TRENCH.cover, 'valmis hauta');
+  near(oneShot((d) => setTrench(d.s, Math.floor(d.b.x), Math.floor(d.b.y), 0.5)) / base, 1 + (TRENCH.cover - 1) * 0.5, 'puolivalmis hauta');
+  near(oneShot(move) / base, TRENCH.openMoveMult, 'liike avomaalla');
+  near(oneShot((d) => { tb(d); move(d); }) / base, TRENCH.cover, 'liike haudassa');
+  near(oneShot((d) => { setTrench(d.s, Math.floor(d.b.x), Math.floor(d.b.y), 0.4); move(d); }) / base, (1 - 0.75 * 0.4) * 2, 'liike matalassa haudassa');
+  // Metsä ja hauta: lerp metsän suojasta haudan suojaan.
+  // Metsässä oleva kohde näkyy vain 3 ruudun päästä; etäisyys ei muuten vaikuta vahinkoon.
+  const forest = (d) => { paint(d.s, Math.floor(d.b.x), Math.floor(d.b.y), 0, T.METSA); d.a.x = d.b.x - 2.5; };
+  near(oneShot(forest) / base, 0.6, 'metsä');
+  near(oneShot((d) => { forest(d); tb(d); }) / base, TRENCH.cover, 'metsä ja hauta');
+  // Näkymä kertoo inTrench-tiedon omasta yksiköstä.
+  const d = duel(31);
+  tb(d);
+  d.a.x = d.b.x; d.a.y = d.b.y;
+  assert.equal(getView(d.s, 0).units.find((x) => x.id === d.a.id).inTrench, true);
+});
+
+test('lähitaistelu ohittaa osan haudan suojasta', () => {
+  const close = (d) => { d.a.x = d.b.x - 1.0; };
+  const base = oneShot(close);
+  const tb = (d) => setTrench(d.s, Math.floor(d.b.x), Math.floor(d.b.y), 1);
+  const far = oneShot(tb) / oneShot(() => {});
+  const near = oneShot((d) => { close(d); tb(d); }) / base;
+  assert.ok(Math.abs(far - TRENCH.cover) < 1e-9);
+  assert.ok(Math.abs(near - TRENCH.closeMin) < 1e-9, `lähitaistelu haudassa ${near}`);
+  // Avomaalla lähitaistelun alaraja ei muuta mitään (1.0 > 0.6).
+  assert.ok(base > 0);
+});
+
+test('auto ei pääse hautaruudun yli, mutta tiellä olevan haudan yli pääsee', () => {
+  const w = 20, h = 12;
+  const mk = (road) => {
+    const terrain = new Uint8Array(w * h);
+    if (road) for (let x = 0; x < w; x++) terrain[6 * w + x] = T.TIE;
+    const map = { w, h, seed: 0, terrain, stations: [], rails: [] };
+    const st = { map, trench: new Float32Array(w * h), moveCost: makeMoveCost(map) };
+    for (let y = 0; y < h; y++) { st.trench[y * w + 10] = 1; refreshTileCost(st, y * w + 10); }
+    return st;
+  };
+  const a = mk(true);
+  const ra = findPath(a.map, 2.5, 2.5, 17.5, 2.5, 'kuormaauto', a.moveCost.kuormaauto);
+  assert.ok(ra.reached, 'auto ei päässyt tiellä olevan haudan yli');
+  for (let k = 0; k < ra.points.length; k += 2) {
+    const x = Math.floor(ra.points[k]), y = Math.floor(ra.points[k + 1]);
+    if (x === 10) assert.equal(y, 6, 'auto ajoi hautaruutuun muualla kuin tiellä');
+  }
+  const b = mk(false);
+  const rb = findPath(b.map, 2.5, 2.5, 17.5, 2.5, 'kuormaauto', b.moveCost.kuormaauto);
+  assert.equal(rb.reached, false, 'auto pääsi haudan yli');
+  // Matala (< 0.5) hauta ei estä.
+  for (let y = 0; y < h; y++) { b.trench[y * w + 10] = 0.4; refreshTileCost(b, y * w + 10); }
+  assert.ok(findPath(b.map, 2.5, 2.5, 17.5, 2.5, 'kuormaauto', b.moveCost.kuormaauto).reached);
+  // Jalkaväki pääsee aina yli, ja valmis hauta on sille 0.7 ruutua/s.
+  for (let y = 0; y < h; y++) { b.trench[y * w + 10] = 1; refreshTileCost(b, y * w + 10); }
+  assert.ok(findPath(b.map, 2.5, 2.5, 17.5, 2.5, 'jalkavaki', b.moveCost.jalkavaki).reached);
+  assert.ok(Math.abs(b.moveCost.jalkavaki.cost[10] - 1 / TRENCH.infantrySpeed) < 1e-6);
+
+  // Pelissä: auton eteen kaivettu hauta pysäyttää sen, eikä auto aja hautaan.
+  const { s, cx, cy } = duel(41);
+  s.units = [];
+  paint(s, cx, cy, 8);
+  const tr = s.trucks.find((t) => t.owner === 0);
+  tr.x = cx - 4.5; tr.y = cy + 0.5; tr.route = null;
+  assert.ok(applyCommand(s, 0, { t: 'liiku', ids: [tr.id], x: cx + 6.5, y: cy + 0.5 }).ok);
+  assert.ok(tr.path);
+  for (let y = cy - 8; y <= cy + 8; y++) setTrench(s, cx, y, 1);
+  for (let i = 0; i < 100; i++) {
+    step(s, TICK);
+    assert.notEqual(Math.floor(tr.x), cx, 'auto ajoi hautaruutuun');
+  }
+  assert.ok(tr.x < cx, 'auto ylitti haudan');
+  assert.equal(tr.path, null);
+
+  // Jalkaväki liikkuu valmiissa haudassa nopeudella 0.7.
+  const { s: s2, a: u, cx: x2, cy: y2 } = duel(41);
+  s2.units = [u];
+  for (let x = x2 - 6; x <= x2 + 6; x++) setTrench(s2, x, y2, 1);
+  u.x = x2 - 5.5; u.y = y2 + 0.5;
+  applyCommand(s2, 0, { t: 'liiku', ids: [u.id], x: x2 + 5.5, y: y2 + 0.5 });
+  run(s2, 5);
+  assert.ok(Math.abs(u.x - (x2 - 5.5) - 5 * TRENCH.infantrySpeed) < 0.02, `liikkui ${u.x - (x2 - 5.5)}`);
+});
+
+test('vihollisen haudat näkyvät vasta nähtyinä ja muistetaan sumun alla', () => {
+  const s = createGame(77);
+  const { map } = s;
+  const e = s.units.find((u) => u.owner === 1);
+  const me = s.units.find((u) => u.owner === 0);
+  const tx = Math.floor(e.x) + 1, ty = Math.floor(e.y);
+  const i = ty * map.w + tx;
+  if (map.terrain[i] === T.JOKI || map.terrain[i] === T.SILTA) paint(s, tx, ty, 0);
+  setTrench(s, tx, ty, 1);
+  step(s, TICK);
+  assert.equal(getView(s, 0).vis[i], 0);
+  assert.equal(getView(s, 0).trench[i], 0, 'sumun alla oleva hauta näkyi');
+  assert.equal(getView(s, 1).trench[i], 255, 'oma hauta ei näkynyt');
+  assert.equal(getView(s, 0, { revealAll: true }).trench[i], 255);
+  // Nähdään.
+  const home = { x: me.x, y: me.y };
+  me.x = tx - 2.5; me.y = ty + 0.5;
+  step(s, TICK);
+  assert.equal(getView(s, 0).trench[i], 255);
+  // Poistutaan: tieto muistetaan, vaikka todellinen tilanne muuttuu sumun alla.
+  me.x = home.x; me.y = home.y;
+  step(s, TICK);
+  assert.equal(getView(s, 0).vis[i], 0);
+  setTrench(s, tx, ty, 0.5);
+  step(s, TICK);
+  assert.equal(getView(s, 0).trench[i], 255, 'muistettu tieto päivittyi sumun alla');
+  assert.equal(getView(s, 1).trench[i], 128);
+  // Näkymän taulukot ovat kopioita.
+  const v = getView(s, 0);
+  v.trench[i] = 0; v.plan[i] = 1;
+  assert.equal(getView(s, 0).trench[i], 255);
+  assert.equal(s.plan[0][i], 0);
+});
+
+test('varikko kuluttaa rakentajien tarvikkeita eikä etene ilman niitä', () => {
+  const s = createGame(31);
+  const u = s.units.find((x) => x.owner === 0);
+  s.units = [u];
+  let depot = null;
+  for (let dx = -4; dx <= 4 && !depot; dx++) for (let dy = -4; dy <= 4 && !depot; dy++) {
+    const r = applyCommand(s, 0, { t: 'rakennaVarikko', x: u.x + dx, y: u.y + dy });
+    if (r.ok) depot = s.structures.find((x) => x.id === r.id);
+  }
+  assert.ok(depot);
+  assert.equal(DEPOT.cost, 30);
+  u.x = depot.x + 2; u.y = depot.y;
+  // Yksi joukkue kantaa 10 tarviketta: kolmasosa varikosta.
+  run(s, 5);
+  assert.ok(Math.abs(u.supplies - 5) < 1e-6, `tarvikkeet ${u.supplies}`);
+  assert.ok(Math.abs(depot.built - 5 / 30) < 1e-6, `rakennettu ${depot.built}`);
+  run(s, 25);
+  assert.ok(u.supplies < 1e-9, `tarvikkeita jäi ${u.supplies}`);
+  assert.ok(Math.abs(depot.built - 10 / 30) < 1e-6, `rakennettu ${depot.built}`);
+  run(s, 10);
+  assert.ok(Math.abs(depot.built - 10 / 30) < 1e-6, 'rakentaminen eteni ilman tarvikkeita');
+  // Kauempana oleva joukkue ei rakenna.
+  u.supplies = 10; u.x = depot.x + DEPOT.infantryRange + 1;
+  run(s, 5);
+  assert.ok(Math.abs(depot.built - 10 / 30) < 1e-6);
+  assert.equal(u.supplies, 10);
+  // Lisää tarvikkeita: 1/s, valmis 20 sekunnissa.
+  u.x = depot.x + 2; u.supplies = 25;
+  run(s, 10);
+  assert.ok(Math.abs(u.supplies - 15) < 1e-6, `tarvikkeet ${u.supplies}`);
+  assert.ok(depot.built < 1);
+  run(s, 10.2);
+  assert.equal(depot.built, 1);
+  assert.ok(Math.abs(u.supplies - 5) < 1e-6, `yhteensä kului ${30 - u.supplies}`);
+  assert.ok(s.players[0].messages.some((m) => m.text === `${depot.name} valmistui`));
 });
 
 // ---------------------------------------------------------------------------
@@ -569,27 +952,46 @@ function simpleAI(s, p, depotState) {
       if (r.ok) { depotState.id = r.id; break outer; }
     }
     if (depotState.id) {
-      const r = applyCommand(s, p, { t: 'uusiReitti', mista: home.id, minne: depotState.id, lasti: 'molemmat' });
+      const r = applyCommand(s, p, { t: 'uusiReitti', mista: home.id, minne: depotState.id, lasti: 'kaikki' });
       if (r.ok) applyCommand(s, p, { t: 'muutaReitti', reitti: r.id, autoja: 2 });
     }
   }
+}
+
+/** Tekoäly, joka kaivaa hautalinjan joukkueidensa eteen ja pysyy siinä. */
+function trenchAI(s, p, st) {
+  const home = s.structures.find((x) => x.type === 'kotiasema' && Math.floor(x.x) === s.map.stations[p].x);
+  const dir = p === 0 ? 1 : -1;
+  if (!st.lineX) {
+    st.lineX = home.x + dir * 22;
+    applyCommand(s, p, { t: 'kaivaHauta', x1: st.lineX, y1: home.y - 12, x2: st.lineX, y2: home.y + 12 });
+    const ids = s.units.filter((u) => u.owner === p).map((u) => u.id);
+    applyCommand(s, p, { t: 'liiku', ids, x: st.lineX - dir * 1, y: home.y });
+  }
+  // Täydennykset hautaan.
+  const idle = s.units.filter((u) => u.owner === p && u.state === 'valmiina' && Math.abs(u.x - st.lineX) > 3).map((u) => u.id);
+  if (idle.length) applyCommand(s, p, { t: 'liiku', ids: idle, x: st.lineX, y: home.y });
 }
 
 test('savutesti: kaksi tekoälyä 20 min peliaikaa, ei NaN-arvoja, askel keskimäärin alle 2 ms', () => {
   // Pelit ratkeavat usein jo muutamassa minuutissa, joten pelataan peräkkäisiä pelejä,
   // kunnes aktiivista (ratkaisematonta) peliaikaa on kertynyt 20 minuuttia.
   for (const firstSeed of [1, 100]) {
-    let seed = firstSeed, activeSteps = 0, stepMs = 0, viewMs = 0, views = 0, cmdMs = 0, games = 0, maxUnits = 0;
+    let seed = firstSeed, activeSteps = 0, stepMs = 0, viewMs = 0, views = 0, cmdMs = 0, games = 0, maxUnits = 0, dug = 0;
     const target = Math.round(20 * 60 / TICK);
     while (activeSteps < target) {
       const s = createGame(seed++);
       games++;
       const depots = [{}, {}];
+      // Joka toisessa pelissä toinen puoli kaivautuu ja toinen hyökkää.
+      const digger = games % 2 === 0 ? 1 : -1;
       for (let k = 0; s.winner === null && activeSteps < target; k++) {
         if (k % 100 === 0) {
           const c0 = performance.now();
-          simpleAI(s, 0, depots[0]);
-          simpleAI(s, 1, depots[1]);
+          for (const p of [0, 1]) {
+            if (p === digger) trenchAI(s, p, depots[p]);
+            else simpleAI(s, p, depots[p]);
+          }
           if (k % 600 === 0) {
             for (const p of [0, 1]) {
               applyCommand(s, p, { t: 'pyyda', tyyppi: 'jalkavaki' });
@@ -614,10 +1016,14 @@ test('savutesti: kaksi tekoälyä 20 min peliaikaa, ei NaN-arvoja, askel keskim�
         }
       }
       assert.equal(findNaN(s), null);
+      for (const v of s.trench) assert.ok(v >= 0 && v <= 1, `hautataso ${v}`);
+      if (digger >= 0) dug += s.trench.reduce((a, v) => a + (v >= 1 ? 1 : 0), 0);
     }
     const avg = stepMs / activeSteps;
     console.log(`  siemenet ${firstSeed}–${seed - 1}: ${games} peliä, ${(activeSteps * TICK).toFixed(0)} s aktiivista peliaikaa, `
-      + `askel ${avg.toFixed(3)} ms, getView ${(viewMs / views).toFixed(3)} ms, tekoälyn komennot yht. ${cmdMs.toFixed(0)} ms, yksiköitä enintään ${maxUnits}`);
+      + `askel ${avg.toFixed(3)} ms, getView ${(viewMs / views).toFixed(3)} ms, tekoälyn komennot yht. ${cmdMs.toFixed(0)} ms, yksiköitä enintään ${maxUnits}, `
+      + `valmiita hautaruutuja ${dug}`);
     assert.ok(avg < 2, `askel kesti keskimäärin ${avg} ms`);
+    assert.ok(dug > 0, 'kaivava tekoäly ei saanut yhtään hautaruutua valmiiksi');
   }
 });

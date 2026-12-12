@@ -99,6 +99,10 @@ export function drawUnit(g, u, d, t, opts) {
   const side = sideOf(u.owner);
   const crouch = !!u.inTrench && !!opts.trench;
   const pts = crouch ? trenchFormation(u, px, py, h, opts.trench) : formation(u, px, py, h, t);
+  // sotilaiden yläreuna: palkit ja varoitusmerkit piirretään tämän yläpuolelle
+  let top = py;
+  for (const p of pts) if (p.y < top) top = p.y;
+  d.top = top - 3;
   const fx = Math.cos(h), fy = Math.sin(h), rx = -fy, ry = fx;
 
   // valintarengas maahan
@@ -195,10 +199,8 @@ function drawCrouched(g, u, pts, fx, fy, rx, ry, side, t) {
   }
 }
 
-/** Ruoka-, ammus-, tarvike- ja moraalipalkit oman yksikön yläpuolelle. */
-export function drawUnitBars(g, u, d) {
-  const px = d.x * TILE, py = d.y * TILE - 17;
-  const w = 20, x0 = px - w / 2;
+/** Yksikön resurssit ja moraali osuuksina 0..1 piirtojärjestyksessä: [osuus, väri]. */
+function unitLevels(u) {
   const clamp = (v) => Math.max(0, Math.min(1, v));
   const vals = [];
   for (const k of RES_KEYS) {
@@ -207,13 +209,45 @@ export function drawUnitBars(g, u, d) {
     vals.push([clamp(val / UNIT_MAX[k]), CARGO_COLOR[k] ?? 0xcccccc]);
   }
   vals.push([clamp((u.morale ?? 0) / LIMITS.morale), 0xd9d4f2]);
+  return vals;
+}
+
+export const LOW_LEVEL = 0.3;   // alle tämän osuuden resurssi tai moraali on vähissä
+
+/** Täydet palkit (valittu tai hiiren alla oleva oma yksikkö) sotilaiden yläpuolelle. */
+export function drawUnitBars(g, u, d) {
+  const vals = unitLevels(u);
+  const w = 20, rowH = 2.5, hgt = vals.length * rowH;
+  const x0 = d.x * TILE - w / 2;
+  const y0 = (d.top ?? d.y * TILE - 12) - hgt - 1;
   A = 1;
-  fs(g, 0x111008, 0.7);
-  g.fillRect(x0 - 1, py - 1, w + 2, vals.length * 2.5 + 1);
+  fs(g, 0x111008, 0.75);
+  g.fillRect(x0 - 1, y0 - 1, w + 2, hgt + 1);
   vals.forEach(([v, col], i) => {
-    const low = v < 0.2;
-    fs(g, low ? 0xe0533f : col, 1);
-    g.fillRect(x0, py + i * 2.5, Math.max(0.5, w * v), 1.7);
+    fs(g, v < LOW_LEVEL ? 0xe0533f : col, 1);
+    g.fillRect(x0, y0 + i * rowH, Math.max(0.5, w * v), 1.7);
+  });
+}
+
+/** Pieni varoitusmerkki muille omille yksiköille: pallo kunkin vähissä olevan resurssin värillä. */
+export function drawUnitWarning(g, u, d, t) {
+  const low = unitLevels(u).filter(([v]) => v < LOW_LEVEL);
+  if (!low.length) return;
+  A = 1;
+  const r = 2.1, gap = 1.2, n = low.length;
+  const x0 = d.x * TILE - (n * 2 * r + (n - 1) * gap) / 2 + r;
+  const y = (d.top ?? d.y * TILE - 12) - r - 1;
+  const pulse = 0.75 + 0.25 * Math.sin(t * 5);
+  low.forEach(([, col], i) => {
+    const x = x0 + i * (2 * r + gap);
+    fs(g, 0x111008, 0.85);
+    g.fillCircle(x, y, r + 0.9);
+    fs(g, col, pulse);
+    g.fillCircle(x, y, r);
+    // huutomerkki
+    fs(g, 0x111008, 0.9);
+    g.fillRect(x - 0.35, y - 1.4, 0.7, 1.7);
+    g.fillRect(x - 0.35, y + 0.7, 0.7, 0.6);
   });
 }
 

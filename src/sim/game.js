@@ -1,12 +1,15 @@
 // Huoltolinja – pelitila ja simulaatioaskel. Ei DOMia, ei window-oliota, ei Math.randomia.
 
 import {
-  T, TICK, TERRAIN_DAMAGE, STATION_NAMES, INFANTRY, TRUCK, STRUCT, DEPOT, REINFORCE,
-  CARGO, START, ROUTE, VIEW,
+  T, TICK, COVER, STATION_NAMES, INFANTRY, TRUCK, STRUCT, DEPOT, REINFORCE,
+  CARGO, START, ROUTE, VIEW, TRENCH, RESOURCES,
 } from './config.js';
-import { rand, randRange } from './rng.js';
+import { randRange } from './rng.js';
 import { generateMap } from './mapgen.js';
-import { findPath, costTable, nearestPassable } from './pathfind.js';
+import { findPath, nearestPassable } from './pathfind.js';
+import { trenchLine, diggable, damageMult, makeMoveCost, refreshTileCost } from './trench.js';
+
+const RES = RESOURCES.keys;
 
 const EPS = 1e-6;
 
@@ -18,6 +21,12 @@ const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
 function newId(state) { return state.nextId++; }
+
+function emptyStock() {
+  const o = {};
+  for (const k of RES) o[k] = 0;
+  return o;
+}
 
 export function addMessage(state, player, text) {
   const pl = state.players[player];
@@ -68,10 +77,11 @@ function makePlayer(n) {
   return {
     messages: [],
     msgN: 0,
-    counters: { komppania: 0, auto: 0, varikko: 0 },
+    counters: { joukkue: 0, auto: 0, varikko: 0 },
     known: {},                       // structId -> { owner, built } viimeksi nähty
     vis: new Uint8Array(n),
     near: new Uint8Array(n),         // metsäsääntö: oma havainnoija enintään 3 ruudun päässä
+    trenchSeen: new Uint8Array(n),   // viimeksi nähty hautataso 0–255
   };
 }
 
@@ -79,7 +89,7 @@ function makeStructure(state, type, tx, ty, owner, name) {
   const def = STRUCT[type];
   const s = {
     id: newId(state), type, name, tx, ty, x: tx + 0.5, y: ty + 0.5, owner,
-    built: 1, capacity: def.capacity, stock: { ruoka: 0, ammukset: 0 }, capture: null,
+    built: 1, capacity: def.capacity, stock: emptyStock(), capture: null,
   };
   state.structures.push(s);
   return s;
@@ -87,12 +97,13 @@ function makeStructure(state, type, tx, ty, owner, name) {
 
 function spawnInfantry(state, owner, x, y) {
   const pl = state.players[owner];
-  const num = ++pl.counters.komppania;
+  const num = ++pl.counters.joukkue;
   const u = {
-    id: newId(state), kind: 'jalkavaki', owner, name: `${num}. komppania`,
+    id: newId(state), kind: 'jalkavaki', owner, name: `${num}. joukkue`,
     x, y, heading: owner === 0 ? 0 : Math.PI,
-    men: INFANTRY.men, morale: INFANTRY.moraleStart, food: INFANTRY.maxFood, ammo: INFANTRY.maxAmmo,
-    state: 'valmiina', path: null, pathI: 0, stillTime: 0, entrenched: false,
+    men: INFANTRY.men, morale: INFANTRY.moraleStart,
+    food: INFANTRY.maxFood, ammo: INFANTRY.maxAmmo, supplies: INFANTRY.maxSupplies,
+    state: 'valmiina', path: null, pathI: 0, digging: false,
     cooldown: randRange(state, 0, INFANTRY.fireInterval), lastFire: -999, lastHit: -999, fleeRetry: 0,
   };
   state.units.push(u);
@@ -104,16 +115,17 @@ function spawnTruck(state, owner, x, y) {
   const num = ++pl.counters.auto;
   const tr = {
     id: newId(state), owner, name: `Kuorma-auto ${num}`, x, y, heading: owner === 0 ? 0 : Math.PI,
-    hp: TRUCK.hp, cargo: { ruoka: 0, ammukset: 0 }, route: null, phase: 'vapaa',
+    hp: TRUCK.hp, cargo: emptyStock(), route: null, phase: 'vapaa',
     path: null, pathI: 0, stall: 0, retry: 0,
   };
   state.trucks.push(tr);
   return tr;
 }
 
-/** Lähin läpäisevä piste (maa, ei joki) annetusta pisteestä. */
-function landPoint(map, x, y) {
-  const { cost } = costTable(map, 'kuormaauto');
+/** Lähin autolla läpäisevä piste (maa, ei joki eikä hauta) annetusta pisteestä. */
+function landPoint(state, x, y) {
+  const { map } = state;
+  const { cost } = state.moveCost.kuormaauto;
   const i = nearestPassable(map, cost, x, y);
   if (i < 0) return { x, y };
   const tx = i % map.w, ty = (i / map.w) | 0;
@@ -143,31 +155,33 @@ export function createGame(seed) {
     routes: [],
     queue: [],
     effects: [],
+    trench: new Float32Array(n),             // kaivuun edistyminen 0..1, ei omistajaa
+    plan: [new Uint8Array(n), new Uint8Array(n)],   // pelaajien suunnittelemat hautaruudut
+    moveCost: null,                          // hautakerroksen huomioivat hintataulut (trench.js)
   };
+  state.moveCost = makeMoveCost(map);
 
   for (let p = 0; p < 2; p++) {
     const st = map.stations[p];
     const s = makeStructure(state, 'kotiasema', st.x, st.y, p, STATION_NAMES[p]);
-    s.stock.ruoka = START.stationStock.ruoka;
-    s.stock.ammukset = START.stationStock.ammukset;
+    for (const k of RES) s.stock[k] = START.stationStock[k];
   }
   for (const site of sites) {
     const s = makeStructure(state, site.type, site.x, site.y, null, site.name);
-    s.stock.ruoka = START.siteStock.ruoka;
-    s.stock.ammukset = START.siteStock.ammukset;
+    for (const k of RES) s.stock[k] = START.siteStock[k];
   }
 
   for (let p = 0; p < 2; p++) {
     const st = map.stations[p];
     const dir = p === 0 ? 1 : -1;
-    const cx = st.x + 0.5 + dir * START.companyOffset;
-    for (let k = 0; k < START.companies; k++) {
-      const oy = (k - (START.companies - 1) / 2) * 3;
-      const pt = landPoint(map, cx, Math.min(map.h - 0.5, Math.max(0.5, st.y + 0.5 + oy)));
+    const cx = st.x + 0.5 + dir * START.squadOffset;
+    for (let k = 0; k < START.squads; k++) {
+      const oy = (k - (START.squads - 1) / 2) * START.squadSpacing;
+      const pt = landPoint(state, cx, Math.min(map.h - 0.5, Math.max(0.5, st.y + 0.5 + oy)));
       spawnInfantry(state, p, pt.x, pt.y);
     }
     for (let k = 0; k < START.trucks; k++) {
-      const pt = landPoint(map, st.x + 0.5 + dir * 1.2, st.y + 0.5 + (k - 1) * 1.2);
+      const pt = landPoint(state, st.x + 0.5 + dir * 1.2, st.y + 0.5 + (k - 1) * 1.2);
       spawnTruck(state, p, pt.x, pt.y);
     }
   }
@@ -228,15 +242,24 @@ export function computeVisibility(state) {
 // Liike
 // ---------------------------------------------------------------------------
 
-/** Liikuttaa oliota polkua pitkin dt sekunnin ajan. Palauttaa true, jos liikkui. */
-function advance(map, ent, speeds, dt) {
+/**
+ * Liikuttaa oliota polkua pitkin dt sekunnin ajan liikkumistavalla mode ('jalkavaki' | 'kuormaauto').
+ * Nopeus tulee pelitilan hintataulusta, joten maasto ja hautakerros vaikuttavat siihen.
+ * Jos seuraava ruutu on muuttunut läpäisemättömäksi (esim. auton eteen kaivettu hauta),
+ * polku pudotetaan, jotta kutsuja hakee uuden. Palauttaa true, jos liikkui.
+ */
+function advance(state, ent, mode, dt) {
   if (!ent.path) return false;
+  const { map } = state;
+  const cost = state.moveCost[mode].cost;
   let budget = dt;
   let moved = false;
   while (budget > EPS && ent.path) {
     const tx = ent.path[ent.pathI], ty = ent.path[ent.pathI + 1];
-    let sp = speeds[terrainAt(map, ent.x, ent.y)];
-    if (!(sp > 0)) sp = 0.25; // ei pitäisi tapahtua; varmistetaan ettei jumiuduta
+    const cur = tileIndex(map, ent.x, ent.y), next = tileIndex(map, tx, ty);
+    if (next !== cur && cost[next] === Infinity) { ent.path = null; ent.pathI = 0; break; }
+    let sp = 1 / cost[cur];
+    if (!(sp > 0)) sp = 0.25; // esim. auto ruudussa, johon kaivettiin hauta: päästetään ulos
     const dx = tx - ent.x, dy = ty - ent.y;
     const d = Math.hypot(dx, dy);
     if (d > EPS) ent.heading = Math.atan2(dy, dx);
@@ -257,7 +280,7 @@ function advance(map, ent, speeds, dt) {
 }
 
 function setPath(state, ent, gx, gy, mode) {
-  const res = findPath(state.map, ent.x, ent.y, gx, gy, mode);
+  const res = findPath(state.map, ent.x, ent.y, gx, gy, mode, state.moveCost[mode]);
   if (!res || res.points.length === 0) { ent.path = null; ent.pathI = 0; return res; }
   ent.path = res.points;
   ent.pathI = 0;
@@ -303,11 +326,11 @@ function stepQueue(state) {
     if (!station) continue;
     const dir = q.owner === 0 ? 1 : -1;
     if (q.tyyppi === 'jalkavaki') {
-      const pt = landPoint(state.map, station.x + dir * 3, station.y + randRange(state, -2, 2));
+      const pt = landPoint(state, station.x + dir * 3, station.y + randRange(state, -2, 2));
       const u = spawnInfantry(state, q.owner, pt.x, pt.y);
       addMessage(state, q.owner, `${u.name} saapui kotiasemalle`);
     } else {
-      const pt = landPoint(state.map, station.x + dir * 1.2, station.y + randRange(state, -1.2, 1.2));
+      const pt = landPoint(state, station.x + dir * 1.2, station.y + randRange(state, -1.2, 1.2));
       const tr = spawnTruck(state, q.owner, pt.x, pt.y);
       addMessage(state, q.owner, `${tr.name} saapui kotiasemalle`);
     }
@@ -319,8 +342,9 @@ function stepProduction(state, dt) {
   for (const s of state.structures) {
     if (s.owner === null || s.built < 1) continue;
     const prod = STRUCT[s.type].prod;
-    s.stock.ruoka = Math.min(s.capacity, s.stock.ruoka + prod.ruoka * dt);
-    s.stock.ammukset = Math.min(s.capacity, s.stock.ammukset + prod.ammukset * dt);
+    for (const k of RES) {
+      if (prod[k] > 0) s.stock[k] = Math.min(s.capacity, s.stock[k] + prod[k] * dt);
+    }
   }
 }
 
@@ -358,7 +382,7 @@ function assignRoutes(state) {
 /** Ohjaa auton rakennukselle. Palauttaa true, kun auto on perillä. */
 function truckGoTo(state, tr, r, s, dt) {
   if (tr.path) {
-    advance(state.map, tr, TRUCK.speed, dt);
+    advance(state, tr, 'kuormaauto', dt);
     if (tr.path) return false;
   }
   if (dist(tr.x, tr.y, s.x, s.y) <= TRUCK.maxEndpointGap) return true;
@@ -374,22 +398,70 @@ function truckGoTo(state, tr, r, s, dt) {
   return !tr.path && dist(tr.x, tr.y, s.x, s.y) <= TRUCK.maxEndpointGap;
 }
 
-function loadTruck(tr, src, lasti, dt) {
+function cargoTotal(c) {
+  let t = 0;
+  for (const k of RES) t += c[k];
+  return t;
+}
+
+/**
+ * Tasoittava jako: lähtötasosta base (kyydissä jo oleva lasti) nostetaan matalimpia resursseja
+ * tasaisesti, kunnes yhteensä on cap. Kukin resurssi enintään limits[k]. Jos jonkin raja tulee
+ * vastaan, sen osuus jää muille. Palauttaa tavoitemäärät resursseittain (≥ base).
+ */
+function levelFill(base, limits, cap) {
+  const alloc = {};
+  let rem = cap;
+  for (const k of RES) { alloc[k] = base[k]; rem -= base[k]; }
+  for (let it = 0; it < 4 * RES.length && rem > EPS; it++) {
+    const act = RES.filter((k) => limits[k] - alloc[k] > EPS);
+    if (!act.length) break;
+    let lo = Infinity;
+    for (const k of act) lo = Math.min(lo, alloc[k]);
+    const low = act.filter((k) => alloc[k] <= lo + EPS);
+    let stepUp = rem / low.length;
+    for (const k of low) stepUp = Math.min(stepUp, limits[k] - alloc[k]);
+    for (const k of act) if (alloc[k] > lo + EPS) stepUp = Math.min(stepUp, alloc[k] - lo);
+    for (const k of low) alloc[k] += stepUp;
+    rem -= stepUp * low.length;
+  }
+  return alloc;
+}
+
+/**
+ * Lastaa auton. Lastissa 'kaikki' kutakin resurssia otetaan vain sen verran kuin kohteeseen mahtuu
+ * (kapasiteetti − varasto − jo kyydissä oleva), ja lastitila jaetaan tarpeen mukaan: resurssi, jota ei
+ * tarvita tai jota lähteessä ei ole, ei vie tilaa muilta.
+ */
+function loadTruck(tr, src, dst, lasti, dt) {
   const cap = TRUCK.capacity;
   const budget = TRUCK.loadRate * dt;
   const c = tr.cargo;
-  let free = cap - c.ruoka - c.ammukset;
+  let free = cap - cargoTotal(c);
   let loaded = 0;
   const take = (key, want) => {
     const a = Math.max(0, Math.min(want, free, src.stock[key]));
     if (a > 0) { src.stock[key] -= a; c[key] += a; free -= a; loaded += a; }
   };
   let full;
-  if (lasti === 'molemmat') {
-    const half = cap / 2;
-    take('ruoka', Math.min(budget / 2, half - c.ruoka));
-    take('ammukset', Math.min(budget / 2, half - c.ammukset));
-    full = free <= EPS || (c.ruoka >= half - EPS && c.ammukset >= half - EPS);
+  if (lasti === 'kaikki') {
+    const needLeft = () => {
+      const o = {};
+      for (const k of RES) o[k] = Math.max(0, dst.capacity - dst.stock[k] - c[k]);
+      return o;
+    };
+    const need = needLeft();
+    const lim = {};
+    for (const k of RES) lim[k] = c[k] + Math.min(need[k], src.stock[k]);
+    const target = levelFill(c, lim, cap);
+    let b = budget;
+    for (const k of RES) {
+      const before = loaded;
+      take(k, Math.min(target[k] - c[k], b));
+      b -= loaded - before;
+    }
+    const after = needLeft();
+    full = free <= EPS || RES.every((k) => after[k] <= EPS);
   } else {
     take(lasti, budget);
     full = free <= EPS;
@@ -400,7 +472,7 @@ function loadTruck(tr, src, lasti, dt) {
 function unloadTruck(tr, dst, dt) {
   let budget = TRUCK.loadRate * dt;
   let moved = 0;
-  for (const key of ['ruoka', 'ammukset']) {
+  for (const key of RES) {
     const room = dst.capacity - dst.stock[key];
     const a = Math.max(0, Math.min(budget, tr.cargo[key], room));
     if (a > 0) { tr.cargo[key] -= a; dst.stock[key] += a; budget -= a; moved += a; }
@@ -414,7 +486,7 @@ function stepTrucks(state, dt) {
     let r = tr.route !== null ? routeById(state, tr.route) : null;
     if (tr.route !== null && !r) { releaseTruck(tr); }
     if (!r) {
-      if (tr.path) advance(state.map, tr, TRUCK.speed, dt);
+      if (tr.path) advance(state, tr, 'kuormaauto', dt);
       continue;
     }
     const src = structById(state, r.mista);
@@ -428,8 +500,8 @@ function stepTrucks(state, dt) {
         break;
       case 'lastaa': {
         let res = { loaded: 0, full: false };
-        if (src.built >= 1) res = loadTruck(tr, src, r.lasti, dt);
-        const total = tr.cargo.ruoka + tr.cargo.ammukset;
+        if (src.built >= 1) res = loadTruck(tr, src, dst, r.lasti, dt);
+        const total = cargoTotal(tr.cargo);
         if (res.loaded > EPS) tr.stall = 0; else tr.stall += dt;
         if (res.full || (tr.stall >= TRUCK.partialWait && total > EPS)) {
           tr.phase = 'viemassa'; tr.stall = 0; tr.path = null; tr.retry = 0;
@@ -442,9 +514,12 @@ function stepTrucks(state, dt) {
       case 'purkaa': {
         let moved = 0;
         if (dst.built >= 1) moved = unloadTruck(tr, dst, dt);
-        const total = tr.cargo.ruoka + tr.cargo.ammukset;
+        const total = cargoTotal(tr.cargo);
         if (moved > EPS) tr.stall = 0; else tr.stall += dt;
-        if (total <= EPS || tr.stall >= TRUCK.partialWait) {
+        // Kaikki mahtuva on purettu: ylijäämä jää kyytiin eikä estä seuraavaa kierrosta.
+        const nothingFits = dst.built >= 1 && moved <= EPS
+          && RES.every((k) => tr.cargo[k] <= EPS || dst.capacity - dst.stock[k] <= EPS);
+        if (total <= EPS || nothingFits || tr.stall >= TRUCK.partialWait) {
           tr.phase = 'lastaamaan'; tr.stall = 0; tr.path = null; tr.retry = 0;
         }
         break;
@@ -468,22 +543,68 @@ function nearestOwnStructure(state, owner, x, y, needBuilt) {
   return best ? { s: best, d: bd } : null;
 }
 
+/** Yksikön kantamat resurssit: resurssiavain -> [kenttä, enimmäismäärä]. */
+const CARRY = { ruoka: ['food', INFANTRY.maxFood], ammukset: ['ammo', INFANTRY.maxAmmo], tarvikkeet: ['supplies', INFANTRY.maxSupplies] };
+
 function resupply(state, u, dt) {
-  const needF = INFANTRY.maxFood - u.food, needA = INFANTRY.maxAmmo - u.ammo;
-  if (needF <= EPS && needA <= EPS) return;
+  let needAny = false;
+  for (const k of RES) if (CARRY[k][1] - u[CARRY[k][0]] > EPS) needAny = true;
+  if (!needAny) return;
   let best = null, bd = Infinity;
   for (const s of state.structures) {
     if (s.owner !== u.owner || s.built < 1) continue;
-    if (s.stock.ruoka <= EPS && s.stock.ammukset <= EPS) continue;
+    if (RES.every((k) => s.stock[k] <= EPS)) continue;
     const d = dist(u.x, u.y, s.x, s.y);
     if (d <= INFANTRY.resupplyRange && d < bd) { bd = d; best = s; }
   }
   if (!best) return;
   const rate = INFANTRY.resupplyRate * dt;
-  const f = Math.max(0, Math.min(rate, needF, best.stock.ruoka));
-  const a = Math.max(0, Math.min(rate, needA, best.stock.ammukset));
-  best.stock.ruoka -= f; u.food += f;
-  best.stock.ammukset -= a; u.ammo += a;
+  for (const k of RES) {
+    const [field, max] = CARRY[k];
+    const a = Math.max(0, Math.min(rate, max - u[field], best.stock[k]));
+    best.stock[k] -= a; u[field] += a;
+  }
+}
+
+/** Lähin keskeneräinen oma suunniteltu hautaruutu enintään TRENCH.digRange päässä, tai -1. */
+function digTarget(state, u) {
+  const { map, trench } = state;
+  const plan = state.plan[u.owner];
+  const r = TRENCH.digRange, r2 = r * r;
+  const x0 = Math.max(0, Math.floor(u.x - r)), x1 = Math.min(map.w - 1, Math.floor(u.x + r));
+  const y0 = Math.max(0, Math.floor(u.y - r)), y1 = Math.min(map.h - 1, Math.floor(u.y + r));
+  let best = -1, bd = Infinity;
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      const i = ty * map.w + tx;
+      if (!plan[i] || trench[i] >= 1) continue;
+      const d2 = (tx + 0.5 - u.x) ** 2 + (ty + 0.5 - u.y) ** 2;
+      if (d2 <= r2 && d2 < bd) { bd = d2; best = i; }
+    }
+  }
+  return best;
+}
+
+/** Kaivaa dt sekunnin ajan. Kuluttaa tarvikkeita suhteessa edistymiseen. Palauttaa true, jos kaivoi. */
+function dig(state, u, dt) {
+  if (u.supplies <= EPS) return false;
+  const i = digTarget(state, u);
+  if (i < 0) return false;
+  const { trench } = state;
+  const spt = TRENCH.suppliesPerTile;
+  let prog = TRENCH.digRate * (u.men / INFANTRY.men) * dt;
+  prog = Math.min(prog, u.supplies / spt, 1 - trench[i]);
+  if (!(prog > 0)) return false;
+  u.supplies = Math.max(0, u.supplies - prog * spt);
+  let v = trench[i] + prog;
+  if (v >= 1 - 1e-5) {
+    v = 1;
+    state.plan[0][i] = 0;
+    state.plan[1][i] = 0;
+  }
+  trench[i] = v;
+  refreshTileCost(state, i);
+  return true;
 }
 
 function startFlee(state, u) {
@@ -513,15 +634,13 @@ function stepInfantry(state, dt) {
       if (u.fleeRetry <= 0) startFlee(state, u);
     }
 
-    const moved = advance(state.map, u, INFANTRY.speed, dt);
-    if (moved || u.path) { u.stillTime = 0; u.entrenched = false; }
-    else {
-      u.stillTime += dt;
-      if (u.stillTime >= INFANTRY.entrenchTime) u.entrenched = true;
-    }
+    advance(state, u, 'jalkavaki', dt);
+    // Kaivaa oma joukkue, joka ei liiku eikä pakene.
+    u.digging = !u.path && u.state !== 'pakenee' && dig(state, u, dt);
     if (u.state !== 'pakenee') {
       if (u.path) u.state = 'liikkuu';
       else if (state.time - u.lastFire < INFANTRY.combatStateTime) u.state = 'taistelee';
+      else if (u.digging) u.state = 'kaivaa';
       else u.state = 'valmiina';
     }
   }
@@ -556,8 +675,10 @@ function stepCombat(state, dt) {
     const moraleMul = 0.4 + 0.6 * Math.max(0, u.morale) / 100;
     let kills = INFANTRY.killsPerShot * (u.men / INFANTRY.men) * moraleMul;
     if (u.path) kills *= INFANTRY.movingFireMult;
-    kills *= TERRAIN_DAMAGE[terrainAt(state.map, target.x, target.y)];
-    if (!isTruck && target.entrenched) kills *= INFANTRY.entrenchedMult;
+    const ti = tileIndex(state.map, target.x, target.y);
+    const terr = state.map.terrain[ti];
+    if (isTruck) kills *= COVER[terr];
+    else kills *= damageMult(terr, state.trench[ti], Math.sqrt(bd), !!target.path);
     kills *= randRange(state, INFANTRY.randMin, INFANTRY.randMax);
 
     u.ammo = Math.max(0, u.ammo - INFANTRY.ammoPerShot);
@@ -595,19 +716,19 @@ function stepCasualties(state) {
     if (u.men < 1) {
       anyDead = true; u.dead = true;
       addMessage(state, u.owner, `${u.name} tuhoutui`);
-      if (canSee(state, 1 - u.owner, u.x, u.y)) addMessage(state, 1 - u.owner, 'Vihollisen komppania tuhottiin');
+      if (canSee(state, 1 - u.owner, u.x, u.y)) addMessage(state, 1 - u.owner, 'Vihollisen joukkue tuhottiin');
       continue;
     }
     if (u.morale <= 0) {
       anyDead = true; u.dead = true;
       addMessage(state, u.owner, `${u.name} antautui`);
       // Vastapuoli saa tiedon vain, jos se näkee yksikön (ei vuotoa sumun alta).
-      if (canSee(state, 1 - u.owner, u.x, u.y)) addMessage(state, 1 - u.owner, 'Vihollisen komppania antautui');
+      if (canSee(state, 1 - u.owner, u.x, u.y)) addMessage(state, 1 - u.owner, 'Vihollisen joukkue antautui');
       continue;
     }
     if (u.state !== 'pakenee' && u.morale < INFANTRY.routMorale) {
       u.state = 'pakenee';
-      u.entrenched = false; u.stillTime = 0;
+      u.digging = false;
       addMessage(state, u.owner, `${u.name} pakenee`);
       startFlee(state, u);
     } else if (u.state === 'pakenee' && u.morale >= INFANTRY.recoverMorale) {
@@ -684,23 +805,42 @@ function stepCapture(state, dt) {
   }
 }
 
+/**
+ * Varikon rakentaminen. Rakentajia ovat omat joukkueet enintään DEPOT.infantryRange päässä.
+ * Tarvikkeita kuluu rakentajien kantamista DEPOT.cost / DEPOT.buildTime sekunnissa,
+ * ja rakennus etenee suhteessa käytettyihin tarvikkeisiin.
+ */
 function stepConstruction(state, dt) {
   const r2 = DEPOT.infantryRange * DEPOT.infantryRange;
   for (const s of state.structures) {
     if (s.built >= 1 || s.owner === null) continue;
-    let ok = false;
+    const remaining = (1 - s.built) * DEPOT.cost;
+    let need = Math.min(remaining, DEPOT.cost * dt / DEPOT.buildTime);
+    let used = 0;
     for (const u of state.units) {
-      if (u.owner === s.owner && (u.x - s.x) ** 2 + (u.y - s.y) ** 2 <= r2) { ok = true; break; }
+      if (need <= 0) break;
+      if (u.owner !== s.owner || u.supplies <= 0) continue;
+      if ((u.x - s.x) ** 2 + (u.y - s.y) ** 2 > r2) continue;
+      const a = Math.min(need, u.supplies);
+      u.supplies -= a; need -= a; used += a;
     }
-    if (!ok) continue;
-    s.built = Math.min(1, s.built + dt / STRUCT.varikko.buildTime);
-    if (s.built >= 1) addMessage(state, s.owner, `${s.name} valmistui`);
+    if (used <= 0) continue;
+    s.built += used / DEPOT.cost;
+    if (s.built >= 1 - 1e-6) {
+      s.built = 1;
+      addMessage(state, s.owner, `${s.name} valmistui`);
+    }
   }
 }
 
 function updateKnowledge(state) {
+  const { trench } = state;
+  const n = trench.length;
   for (let p = 0; p < 2; p++) {
     const pl = state.players[p];
+    // Hautakartta muistetaan sumun alla; näkyvissä ruuduissa se päivittyy.
+    const seen = pl.trenchSeen, vis = pl.vis;
+    for (let i = 0; i < n; i++) if (vis[i]) seen[i] = Math.round(trench[i] * 255);
     for (const s of state.structures) {
       if (s.owner === p || pl.vis[tileIndex(state.map, s.x, s.y)]) {
         const k = pl.known[s.id];
@@ -848,7 +988,7 @@ export function applyCommand(state, player, cmd) {
       if (!a || !b) return { ok: false, error: 'Tuntematon rakennus' };
       if (a.owner !== player || b.owner !== player) return { ok: false, error: 'Reitin päätepisteiden on oltava omia rakennuksia' };
       if (a === b) return { ok: false, error: 'Lähtö ja kohde ovat sama rakennus' };
-      const lasti = cmd.lasti === undefined ? 'molemmat' : cmd.lasti;
+      const lasti = cmd.lasti === undefined ? 'kaikki' : cmd.lasti;
       if (!CARGO.includes(lasti)) return { ok: false, error: 'Tuntematon lasti' };
       const r = { id: newId(state), owner: player, mista: a.id, minne: b.id, lasti, autoja: 1, kaytossa: 0, blocked: false };
       state.routes.push(r);
@@ -871,6 +1011,29 @@ export function applyCommand(state, player, cmd) {
       if (!r) return { ok: false, error: 'Tuntematon reitti' };
       if (r.owner !== player) return { ok: false, error: 'Reitti ei ole sinun' };
       removeRoute(state, r, false);
+      return { ok: true };
+    }
+    case 'kaivaHauta':
+    case 'peruHauta': {
+      const { x1, y1, x2, y2 } = cmd;
+      if (![x1, y1, x2, y2].every(isNum)) return { ok: false, error: 'Virheellinen hautaviiva' };
+      for (const [x, y] of [[x1, y1], [x2, y2]]) {
+        if (x < 0 || y < 0 || x >= map.w || y >= map.h) return { ok: false, error: 'Hautaviiva on kartan ulkopuolella' };
+      }
+      const plan = state.plan[player];
+      const line = trenchLine(x1, y1, x2, y2);
+      if (cmd.t === 'peruHauta') {
+        for (const c of line) plan[c.y * map.w + c.x] = 0;
+        return { ok: true };
+      }
+      let k = 0;
+      for (const c of line) {
+        const i = c.y * map.w + c.x;
+        if (!diggable(map.terrain[i]) || state.trench[i] >= 1) continue;
+        plan[i] = 1;
+        k++;
+      }
+      if (!k) return { ok: false, error: 'Viivalla ei ole kaivettavia ruutuja' };
       return { ok: true };
     }
     default:

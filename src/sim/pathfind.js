@@ -166,12 +166,13 @@ export function nearestPassable(map, cost, x, y, maxR = 40) {
 
 /**
  * Hakee polun pisteestä (sx, sy) pisteeseen (gx, gy) liikkumistavalla mode.
+ * table = { cost, minCost } korvaa kartan staattisen hintataulun (pelitilan hautakerroksen huomioiva taulu).
  * Palauttaa { points: [x, y, x, y, ...] (ei sisällä alkupistettä), reached, endX, endY } tai null.
  * reached = päästiinkö pyydettyyn (tai sitä lähimpään läpäisevään) ruutuun.
  */
-export function findPath(map, sx, sy, gx, gy, mode) {
+export function findPath(map, sx, sy, gx, gy, mode, table) {
   const { w, h } = map;
-  const { cost, minCost } = costTable(map, mode);
+  const { cost, minCost } = table || costTable(map, mode);
   const stx = Math.min(w - 1, Math.max(0, Math.floor(sx)));
   const sty = Math.min(h - 1, Math.max(0, Math.floor(sy)));
   const start = sty * w + stx;

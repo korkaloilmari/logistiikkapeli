@@ -12,11 +12,12 @@ const VILLAGES = [
   'Lehtola', 'Haapala', 'Salmela', 'Myllylä',
 ];
 
-export const SITE_LABEL = { maatila: 'maatila', tehdas: 'ammustehdas' };
+export const SITE_LABEL = { maatila: 'maatila', tehdas: 'ammustehdas', saha: 'saha' };
+const SITE_TYPES = ['maatila', 'tehdas', 'saha'];
 
 /**
  * Luo kartan. Palauttaa { map, sites }, missä map on sopimuksen mukainen staattinen kartta
- * ja sites = [{ x, y, type: 'maatila'|'tehdas', name }] (ruutukoordinaatit, kokonaisluvut).
+ * ja sites = [{ x, y, type: 'maatila'|'tehdas'|'saha', name }] (ruutukoordinaatit, kokonaisluvut).
  */
 export function generateMap(seed, w = MAP_W, h = MAP_H) {
   seed = seed >>> 0;
@@ -34,7 +35,7 @@ export function generateMap(seed, w = MAP_W, h = MAP_H) {
   const riverW = new Int32Array(h);
   let prev = -1;
   for (let y = 0; y < h; y++) {
-    const cx = Math.round(x0 + (fbm(y * 0.035, 0.5, rseed, 3) - 0.5) * 44);
+    const cx = Math.round(x0 + (fbm(y * 0.035, 0.5, rseed, 3) - 0.5) * MAPGEN.riverMeander);
     const width = 2 + (fbm(y * 0.09, 7.5, rseed + 1, 2) > 0.62 ? 1 : 0);
     riverX[y] = cx; riverW[y] = width;
     const a = prev < 0 ? cx : Math.min(prev, cx);
@@ -53,7 +54,7 @@ export function generateMap(seed, w = MAP_W, h = MAP_H) {
     let py = -1;
     for (let k = 0; k < w; k++) {
       const x = side === 0 ? k : w - 1 - k;
-      const y = Math.max(2, Math.min(h - 3, Math.round(y0 + (fbm(k * 0.05, 3.3, tseed, 3) - 0.5) * 26)));
+      const y = Math.max(2, Math.min(h - 3, Math.round(y0 + (fbm(k * 0.05, 3.3, tseed, 3) - 0.5) * MAPGEN.tribMeander)));
       const reached = side === 0 ? x >= riverX[y] : x <= riverX[y] + riverW[y] - 1;
       if (reached) break;
       const a = py < 0 ? y : Math.min(py, y), b = py < 0 ? y : Math.max(py, y);
@@ -109,7 +110,8 @@ export function generateMap(seed, w = MAP_W, h = MAP_H) {
     if (riverInBox(x - 2, x + 2, y - 2, y + 2) > 0) continue;
     if (stations.some((s) => Math.hypot(s.x - x, s.y - y) < stDist)) continue;
     if (sites.some((s) => Math.hypot(s.x - x, s.y - y) < minDist)) continue;
-    const type = sites.length === 0 ? 'maatila' : sites.length === 1 ? 'tehdas' : (rng() < 0.5 ? 'maatila' : 'tehdas');
+    // Ensimmäiset kolme ovat eri tyyppejä, joten jokaista tyyppiä on vähintään yksi.
+    const type = sites.length < SITE_TYPES.length ? SITE_TYPES[sites.length] : rng.pick(SITE_TYPES);
     sites.push({ x, y, type, name: '' });
   }
   const names = rng.shuffle(VILLAGES.slice());
