@@ -3,7 +3,7 @@
 
 import {
   SIDES, sideOf, CARGO_LABEL, STRUCT_LABEL, UNIT_STATE_LABEL, PHASE_LABEL, LIMITS,
-  productionOf, fmtTime,
+  RES_KEYS, RES_NAME, RES_SHORT, RES_ICON, UNIT_MAX, unitRes, productionOf, fmtTime,
 } from './theme.js';
 
 const REBUILD_MS = 250;
@@ -24,6 +24,9 @@ function sideTag(owner) {
   return `<span class="vari${owner}">${esc(SIDES[owner].name)}</span>`;
 }
 function cargoDot(lasti) { return `<span class="lastipallo ${lasti}"></span>`; }
+const resLabel = (k) => `<span title="${esc(RES_NAME[k] || k)}">${esc(RES_SHORT[k] || RES_NAME[k] || k)}</span>`;
+// taivutusmuodot tuotantoriville
+const PER_SEC = { ruoka: 'ruokaa/s', ammukset: 'ammusta/s', tarvikkeet: 'tarviketta/s' };
 
 export class Hud {
   constructor(root) {
@@ -81,8 +84,7 @@ export class Hud {
     const home = v.structures.find((st) => st.type === 'kotiasema' && st.owner === me && st.stock);
     const stock = home
       ? `<span class="ryhma"><span class="tarra">Kotiasema</span>
-           <span class="arvo ruoka" title="Ruoka">&#9632; ${num(home.stock.ruoka)}</span>
-           <span class="arvo ammukset" title="Ammukset">&#9650; ${num(home.stock.ammukset)}</span>
+           ${RES_KEYS.map((k) => `<span class="arvo ${k}" title="${esc(RES_NAME[k] || k)}">${RES_ICON[k] || '&#9679;'} ${num(home.stock[k])}</span>`).join('\n           ')}
            <span class="himmea">/ ${num(home.capacity)}</span></span>`
       : `<span class="ryhma vaara-teksti">Kotiasema menetetty</span>`;
     const speeds = [1, 2, 4].map((k, i) =>
@@ -127,41 +129,45 @@ export class Hud {
     }
     return `<h3>Komennot <span class="pieni">– ${esc(SIDES[me].name)}</span></h3>
       <div class="napit">
+        <button data-act="kaiva" class="${ui.mode === 'kaiva' ? 'paalla' : ''}">Kaiva juoksuhauta <kbd>T</kbd></button>
         <button data-act="rakenna" class="${ui.mode === 'rakenna' ? 'paalla' : ''}">Rakenna varikko <kbd>B</kbd></button>
-        <button data-act="pyyda" data-v="jalkavaki">Pyydä komppania <kbd>J</kbd></button>
+        <button data-act="pyyda" data-v="jalkavaki">Pyydä joukkue <kbd>J</kbd></button>
         <button data-act="pyyda" data-v="kuormaauto">Pyydä kuorma-auto <kbd>K</kbd></button>
       </div>
-      <div class="vihje">Vasen klikkaus tai laatikko valitsee, oikea klikkaus liikuttaa.
-        Valitse oma rakennus ja paina <kbd>R</kbd> luodaksesi kuljetusreitin.</div>`;
+      <div class="vihje">${ui.mode === 'kaiva'
+        ? 'Kaivutila: vedä vasemmalla hiirellä hautalinja, oikealla perut suunnitelman. Joukkueet kaivavat lähellä olevat suunnitellut ruudut tarvikkeillaan.'
+        : 'Vasen klikkaus tai laatikko valitsee, oikea klikkaus liikuttaa. Avomaa on tappava – taistele haudoista. Valitse oma rakennus ja paina <kbd>R</kbd> luodaksesi kuljetusreitin.'}</div>`;
   }
 
   unitPanel(u, v) {
     const st = UNIT_STATE_LABEL[u.state] || u.state || '';
-    const extra = [u.entrenched ? 'kaivautunut' : '', u.firing ? 'ampuu' : ''].filter(Boolean).join(', ');
+    const extra = [u.inTrench ? 'haudassa' : 'avomaalla', u.digging && u.state !== 'kaivaa' ? 'kaivaa' : '', u.firing ? 'ampuu' : ''].filter(Boolean).join(', ');
     const warn = [];
     if ((u.food ?? 1) <= 0.01) warn.push('Ruoka loppu – moraali laskee!');
     if ((u.ammo ?? 1) < 0.5) warn.push('Ammukset loppu – ei voi ampua!');
-    return `<h3>${esc(u.name || 'Kiväärikomppania')} <span class="pieni">Kiväärikomppania</span></h3>
+    const sup = unitRes(u, 'tarvikkeet');
+    if (sup !== undefined && sup < 0.05) warn.push('Tarvikkeet loppu – ei voi kaivaa eikä rakentaa.');
+    const resRows = RES_KEYS.filter((k) => unitRes(u, k) !== undefined && UNIT_MAX[k]).map((k) =>
+      row(resLabel(k), bar(k, unitRes(u, k), UNIT_MAX[k]), `${num(unitRes(u, k))}/${UNIT_MAX[k]}`)).join('');
+    return `<h3>${esc(u.name || 'Kiväärijoukkue')} <span class="pieni">Kiväärijoukkue</span></h3>
       <table class="tiedot">
         ${row('Vahvuus', bar('vahvuus', u.men, LIMITS.men), `${Math.ceil(u.men)}/${LIMITS.men}`)}
         ${row('Moraali', bar('moraali', u.morale, LIMITS.morale), num(u.morale))}
-        ${row('Ruoka', bar('ruoka', u.food, LIMITS.food), `${num(u.food)}/${LIMITS.food}`)}
-        ${row('Ammukset', bar('ammukset', u.ammo, LIMITS.ammo), `${num(u.ammo)}/${LIMITS.ammo}`)}
+        ${resRows}
         <tr><td>Tila</td><td colspan="2">${u.state === 'pakenee' ? `<span class="vaara-teksti">${st}</span>` : esc(st)}${extra ? ` <span class="himmea">(${extra})</span>` : ''}</td></tr>
       </table>
       ${warn.map((w) => `<div class="vaara-teksti">${w}</div>`).join('')}
-      <div class="napit"><button data-act="pysahdy">Pysähdy</button></div>`;
+      <div class="napit"><button data-act="pysahdy">Pysähdy</button><button data-act="kaiva">Kaivutila <kbd>T</kbd></button></div>`;
   }
 
   truckPanel(t, v) {
     const route = t.route != null ? v.routes.find((r) => r.id === t.route) : null;
     const routeName = route ? this.routeName(route, v) : '<span class="himmea">ei reittiä</span>';
-    const c = t.cargo || { ruoka: 0, ammukset: 0 };
+    const c = t.cargo || {};
     return `<h3>${esc(t.name || 'Kuorma-auto')} <span class="pieni">Kuorma-auto</span></h3>
       <table class="tiedot">
         ${row('Kesto', bar('kesto', t.hp, LIMITS.truckHp), `${Math.ceil(t.hp)}/${LIMITS.truckHp}`)}
-        ${row('Ruoka', bar('ruoka', c.ruoka, LIMITS.truckCap), num(c.ruoka))}
-        ${row('Ammukset', bar('ammukset', c.ammukset, LIMITS.truckCap), num(c.ammukset))}
+        ${RES_KEYS.map((k) => row(resLabel(k), bar(k, c[k], LIMITS.truckCap), num(c[k]))).join('')}
         <tr><td>Vaihe</td><td colspan="2">${esc(PHASE_LABEL[t.phase] || t.phase || '')}</td></tr>
         <tr><td>Reitti</td><td colspan="2">${routeName}</td></tr>
       </table>
@@ -172,23 +178,25 @@ export class Hud {
   multiPanel(units, trucks) {
     const rows = [];
     for (const u of units) {
-      rows.push(`<div class="rivi"><span class="nimi"><a data-act="valitse" data-id="${u.id}">${esc(u.name || 'Komppania')}</a></span>
+      const res = RES_KEYS.filter((k) => UNIT_MAX[k] && unitRes(u, k) !== undefined)
+        .map((k) => `<span class="mini">${bar(k, unitRes(u, k), UNIT_MAX[k])}</span>`).join('');
+      rows.push(`<div class="rivi"><span class="nimi"><a data-act="valitse" data-id="${u.id}">${esc(u.name || 'Joukkue')}</a>${u.inTrench ? ' <span class="haudassa" title="Haudassa">&#9634;</span>' : ''}</span>
         <span class="mini">${bar('vahvuus', u.men, LIMITS.men)}</span>
-        <span class="mini">${bar('ruoka', u.food, LIMITS.food)}</span>
-        <span class="mini">${bar('ammukset', u.ammo, LIMITS.ammo)}</span>
+        ${res}
         <span class="mini">${bar('moraali', u.morale, LIMITS.morale)}</span></div>`);
     }
     for (const t of trucks) {
-      const c = t.cargo || { ruoka: 0, ammukset: 0 };
+      const c = t.cargo || {};
       rows.push(`<div class="rivi"><span class="nimi"><a data-act="valitse" data-id="${t.id}">${esc(t.name || 'Kuorma-auto')}</a></span>
         <span class="himmea">${esc(PHASE_LABEL[t.phase] || '')}</span>
-        <span class="ruoka">${num(c.ruoka)}</span>/<span class="ammukset">${num(c.ammukset)}</span></div>`);
+        ${RES_KEYS.map((k) => `<span class="${k}">${num(c[k])}</span>`).join('/')}</div>`);
     }
     const men = units.reduce((a, u) => a + u.men, 0);
-    return `<h3>Valittuna ${units.length + trucks.length} <span class="pieni">${units.length} komppaniaa, ${trucks.length} autoa · ${Math.ceil(men)} miestä</span></h3>
+    const legend = ['vahvuus', ...RES_KEYS.map((k) => `<span class="${k}">${(RES_SHORT[k] || k).toLowerCase()}</span>`), 'moraali'].join(', ');
+    return `<h3>Valittuna ${units.length + trucks.length} <span class="pieni">${units.length} joukkuetta, ${trucks.length} autoa</span></h3>
       <div class="lista">${rows.join('')}</div>
-      <div class="vihje">Palkit: vahvuus, ruoka, ammukset, moraali. Klikkaa nimeä valitaksesi yhden.</div>
-      <div class="napit"><button data-act="pysahdy">Pysähdy</button></div>`;
+      <div class="vihje">Yhteensä ${Math.ceil(men)} miestä. Palkit: ${legend}. Klikkaa nimeä valitaksesi yhden.</div>
+      <div class="napit"><button data-act="pysahdy">Pysähdy</button><button data-act="kaiva">Kaivutila <kbd>T</kbd></button></div>`;
   }
 
   structPanel(st, v, ui) {
@@ -200,14 +208,11 @@ export class Hud {
     const rows = [];
     if ((st.built ?? 1) < 1) rows.push(row('Rakenteilla', bar('rakennus', st.built, 1), `${pct(st.built)} %`));
     if (own && st.stock) {
-      rows.push(row('Ruoka', bar('ruoka', st.stock.ruoka, st.capacity), `${num(st.stock.ruoka)}/${num(st.capacity)}`));
-      rows.push(row('Ammukset', bar('ammukset', st.stock.ammukset, st.capacity), `${num(st.stock.ammukset)}/${num(st.capacity)}`));
+      for (const k of RES_KEYS) rows.push(row(resLabel(k), bar(k, st.stock[k], st.capacity), `${num(st.stock[k])}/${num(st.capacity)}`));
       const p = productionOf(st.type);
-      const prod = [];
-      if (p.ruoka) prod.push(`<span class="ruoka">+${p.ruoka} ruokaa/s</span>`);
-      if (p.ammukset) prod.push(`<span class="ammukset">+${p.ammukset} ammusta/s</span>`);
+      const prod = RES_KEYS.filter((k) => p[k]).map((k) => `<span class="${k}">+${p[k]} ${PER_SEC[k] || k + '/s'}</span>`);
       rows.push(`<tr><td>Tuotanto</td><td colspan="2">${(st.built ?? 1) < 1 ? '<span class="himmea">ei vielä</span>' : prod.join(', ') || '<span class="himmea">ei tuota (varasto)</span>'}</td></tr>`);
-    } else if (st.owner == null && (st.type === 'maatila' || st.type === 'tehdas')) {
+    } else if (st.owner == null && (st.type === 'maatila' || st.type === 'tehdas' || st.type === 'saha')) {
       rows.push('<tr><td>Tuotanto</td><td colspan="2"><span class="himmea">Neutraali – tuottaa vasta vallattuna</span></td></tr>');
     }
     if (st.capture) {
@@ -219,7 +224,7 @@ export class Hud {
     if (own) {
       const btns = [`<button data-act="uusi-reitti" class="${ui.mode === 'reitti' ? 'paalla' : ''}">Uusi reitti tästä <kbd>R</kbd></button>`];
       if (st.type === 'kotiasema') {
-        btns.push('<button data-act="pyyda" data-v="jalkavaki">Pyydä kiväärikomppania <kbd>J</kbd></button>');
+        btns.push('<button data-act="pyyda" data-v="jalkavaki">Pyydä kiväärijoukkue <kbd>J</kbd></button>');
         btns.push('<button data-act="pyyda" data-v="kuormaauto">Pyydä kuorma-auto <kbd>K</kbd></button>');
       }
       parts.push(`<div class="napit">${btns.join('')}</div>`);
@@ -231,9 +236,11 @@ export class Hud {
 
   enemyUnitPanel(u) {
     const side = sideOf(u.owner);
-    return `<h3>${esc(u.name || 'Kiväärikomppania')} <span class="pieni">${u.owner === undefined ? '' : esc(side.name)} · vihollinen</span></h3>
+    const step = Math.max(1, Math.round(LIMITS.men / 6));
+    return `<h3>${esc(u.name || 'Vihollisen joukkue')} <span class="pieni">${u.owner === undefined ? '' : esc(side.name)} · vihollinen</span></h3>
       <table class="tiedot">
-        ${row('Vahvuus (arvio)', bar('vahvuus', u.men, LIMITS.men), `~${Math.max(10, Math.round(u.men / 10) * 10)}`)}
+        ${row('Vahvuus (arvio)', bar('vahvuus', u.men, LIMITS.men), `~${Math.max(step, Math.round(u.men / step) * step)}`)}
+        <tr><td>Asema</td><td colspan="2">${u.inTrench ? 'haudassa – hyvässä suojassa' : '<span class="ok-teksti">avomaalla</span>'}</td></tr>
       </table>
       <div class="vihje">Vihollisen moraalia ja varastoja ei tunneta.</div>`;
   }
@@ -275,7 +282,7 @@ export class Hud {
     if (v.queue && v.queue.length) {
       parts.push('<h3 style="margin-top:8px">Täydennykset</h3><div class="lista jono">');
       for (const q of v.queue.slice().sort((a, b) => a.eta - b.eta)) {
-        const name = q.tyyppi === 'jalkavaki' ? 'Kiväärikomppania' : 'Kuorma-auto';
+        const name = q.tyyppi === 'jalkavaki' ? 'Kiväärijoukkue' : 'Kuorma-auto';
         parts.push(`<div class="rivi"><span class="nimi">${name}</span><span class="aika">saapuu ${fmtTime(Math.ceil(q.eta - v.time))}</span></div>`);
       }
       parts.push('</div>');
@@ -315,25 +322,29 @@ export class Hud {
     const rows = [
       ['Vasen klikkaus / laatikko', 'Valitse omia yksiköitä (Vaihto lisää). Vihollisen voi valita katsottavaksi.'],
       ['Oikea klikkaus', 'Liiku valituilla yksiköillä ja autoilla'],
+      ['T', 'Kaivutila: vedä vasemmalla hiirellä hautalinja (enintään ' + LIMITS.lineMax + ' ruutua), oikealla vedolla perut suunnitelman. Esc poistuu.'],
       ['WASD, nuolet, reuna, keskinappi', 'Vieritä karttaa'],
       ['Rulla', 'Zoomaa'],
       ['Tab', 'Vaihda pelaajaa (hotseat)'],
       ['P', 'Tauko'],
       ['1, 2, 3', 'Nopeus 1×, 2×, 4×'],
-      ['B', 'Rakenna varikko (vihreä haamu = sallittu paikka)'],
-      ['J / K', 'Pyydä kiväärikomppania / kuorma-auto kotiasemalle'],
+      ['B', 'Rakenna varikko (' + LIMITS.depotCost + ' tarviketta; vihreä haamu = sallittu paikka)'],
+      ['J / K', 'Pyydä kiväärijoukkue / kuorma-auto kotiasemalle'],
       ['R', 'Uusi reitti valitusta rakennuksesta, sitten klikkaa kohdetta'],
       ['Esc', 'Peru tila tai valinta'],
       ['F', 'Sumu pois (testaus)'],
       ['H', 'Tämä ohje'],
     ];
     return `<h2>Ohje</h2>
-      <p>Valtaa vastustajan kotiasema. Joukot kuluttavat ruokaa ja ammuksia jatkuvasti –
-      ilman ruokaa moraali romahtaa, ilman ammuksia ei voi ampua. Kuljeta tavaraa kuorma-autoilla
-      reittejä pitkin kotiasemalta varikoille rintaman taakse.</p>
+      <p>Valtaa vastustajan kotiasema. Tämä on asemasotaa: avomaalla, varsinkin liikkeessä, joukkueet kaatuvat nopeasti.
+      Merkitse juoksuhaudat kaivutilassa (<kbd>T</kbd>), ja lähellä seisovat joukkueet kaivavat ne rakennustarvikkeillaan.
+      Haudassa joukkue on hyvässä suojassa ja liikkuu haudan suuntaan turvallisesti.</p>
+      <p>Joukot kuluttavat ruokaa ja ammuksia jatkuvasti – ilman ruokaa moraali romahtaa, ilman ammuksia ei voi ampua,
+      ilman tarvikkeita ei voi kaivaa eikä rakentaa. Kuljeta tavaraa kuorma-autoilla reittejä pitkin kotiasemalta varikoille rintaman taakse.</p>
       <table>${rows.map(([k, t]) => `<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join('')}</table>
-      <p class="himmea">Yksikön palkit: <span class="ruoka">ruoka</span>, <span class="ammukset">ammukset</span>, moraali.
-      Reitin väri kertoo lastin: <span class="ruoka">vihreä ruoka</span>, <span class="ammukset">oranssi ammukset</span>, vuorottelu molemmat, punainen = ei yhteyttä.</p>
+      <p class="himmea">Yksikön palkit: <span class="ruoka">ruoka</span>, <span class="ammukset">ammukset</span>, <span class="tarvikkeet">tarvikkeet</span>, moraali.
+      Reitin väri kertoo lastin: <span class="ruoka">vihreä ruoka</span>, <span class="ammukset">oranssi ammukset</span>, <span class="tarvikkeet">turkoosi tarvikkeet</span>, vuorottelu kaikki, punainen = ei yhteyttä.
+      Oma hautasuunnitelma näkyy katkoviivana.</p>
       <div style="text-align:right"><button data-act="ohje">Sulje <kbd>H</kbd></button></div>`;
   }
 

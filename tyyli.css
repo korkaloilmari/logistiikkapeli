@@ -11,6 +11,7 @@
   --ita: #c8493c;
   --ruoka: #8cc152;
   --ammukset: #e3a33a;
+  --tarvikkeet: #5fbcc4;
   --moraali: #d9d4f2;
   --vaara: #e0533f;
   --ok: #8cc152;
@@ -101,6 +102,7 @@ kbd {
 #ylapalkki .ryhma { display: flex; align-items: center; gap: 6px; }
 #ylapalkki .tarra { color: var(--himmea); }
 #ylapalkki .arvo { font-family: var(--mono); font-size: 14px; }
+#ylapalkki .arvo.tarvikkeet { color: var(--tarvikkeet); }
 #ylapalkki .vali { flex: 1; }
 .puoli {
   display: inline-block;
@@ -116,6 +118,7 @@ kbd {
 .vari1 { color: #ec7c6e; }
 .ruoka { color: var(--ruoka); }
 .ammukset { color: var(--ammukset); }
+.tarvikkeet { color: var(--tarvikkeet); }
 .vaara-teksti { color: var(--vaara); font-weight: bold; }
 .ok-teksti { color: var(--ok); }
 .himmea { color: var(--himmea); }
@@ -153,6 +156,7 @@ table.tiedot td.luku { font-family: var(--mono); text-align: right; width: 64px;
 .palkki > i { position: absolute; left: 0; top: 0; bottom: 0; display: block; }
 .palkki.ruoka > i { background: var(--ruoka); }
 .palkki.ammukset > i { background: var(--ammukset); }
+.palkki.tarvikkeet > i { background: var(--tarvikkeet); }
 .palkki.moraali > i { background: var(--moraali); }
 .palkki.vahvuus > i { background: #b7ab86; }
 .palkki.valtaus > i { background: var(--vaara); }
@@ -167,7 +171,8 @@ table.tiedot td.luku { font-family: var(--mono); text-align: right; width: 64px;
   font-size: 12px;
 }
 .lista .rivi .nimi { flex: 1; overflow: hidden; text-overflow: ellipsis; }
-.lista .rivi .mini { width: 40px; }
+.lista .rivi .mini { width: 32px; flex: none; }
+.lista .rivi .haudassa { color: #c4b07a; font-size: 11px; }
 .napit { margin-top: 6px; }
 .vihje { color: var(--himmea); font-size: 12px; margin-top: 4px; line-height: 1.45; }
 
@@ -189,7 +194,9 @@ table.tiedot td.luku { font-family: var(--mono); text-align: right; width: 64px;
 .lastipallo { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 3px; vertical-align: -1px; }
 .lastipallo.ruoka { background: var(--ruoka); }
 .lastipallo.ammukset { background: var(--ammukset); }
+.lastipallo.tarvikkeet { background: var(--tarvikkeet); }
 .lastipallo.molemmat { background: linear-gradient(90deg, var(--ruoka) 50%, var(--ammukset) 50%); }
+.lastipallo.kaikki { background: linear-gradient(90deg, var(--ruoka) 33%, var(--ammukset) 33% 67%, var(--tarvikkeet) 67%); }
 .jono .rivi .aika { font-family: var(--mono); }
 
 /* Viestiloki */

@@ -1,7 +1,7 @@
 // Dynaamisten kohteiden piirto Phaserin Graphics-olioilla: yksiköt, autot, rakennukset, reitit ja efektit.
 // Kaikki koordinaatit sisään ruutuina, piirto pikseleinä (TILE px / ruutu).
 
-import { TILE, SIDES, NEUTRAL, sideOf, CARGO_COLOR, LIMITS } from './theme.js';
+import { TILE, SIDES, NEUTRAL, sideOf, CARGO_COLOR, LIMITS, RES_KEYS, cargoKeys, unitRes, UNIT_MAX } from './theme.js';
 
 const TAU = Math.PI * 2;
 let A = 1; // nykyinen läpinäkyvyyskerroin (esim. sumun alla muistetut rakennukset)
@@ -34,7 +34,9 @@ function hashi(a, b) {
 // ---------------------------------------------------------------------------
 
 export function soldierCount(men) {
-  return Math.max(1, Math.min(10, Math.ceil((men || 0) / 10)));
+  // noin 10 hahmoa täysvahvuisessa joukkueessa
+  const per = Math.max(1, LIMITS.men / 10);
+  return Math.max(1, Math.min(10, Math.ceil((men || 0) / per)));
 }
 
 /** Sotilaiden paikat pikseleinä (käytetään piirtoon ja valintarenkaan kokoon). */
@@ -63,59 +65,87 @@ function formation(u, px, py, h, t) {
   return pts;
 }
 
+/**
+ * Haudassa sotilaat asettuvat jonoon haudan suuntaisesti ja haudan pohjalle (ruudun keskilinjalle).
+ * tr = trenchInfo(...) näkymän hautatiedosta; ruudut, joissa ei ole hautaa, ohitetaan.
+ */
+function trenchFormation(u, px, py, h, tr) {
+  const n = soldierCount(u.men);
+  let ax, ay;
+  if (tr.horiz && !tr.vert) { ax = 1; ay = 0; }
+  else if (tr.vert && !tr.horiz) { ax = 0; ay = 1; }
+  else { ax = Math.abs(Math.sin(h)) > Math.abs(Math.cos(h)) ? 1 : 0; ay = 1 - ax; } // poikittain katseeseen nähden
+  // haudan keskilinja: kohtisuora koordinaatti ruudun keskelle
+  const tx = Math.floor(px / TILE), ty = Math.floor(py / TILE);
+  const bx = ay ? (tx + 0.5) * TILE : px, by = ax ? (ty + 0.5) * TILE : py;
+  const sp = 3.4;
+  const pts = [];
+  for (let j = 0; pts.length < n && j < 30; j++) {
+    const m = j === 0 ? 0 : (j % 2 ? 1 : -1) * Math.ceil(j / 2);
+    const x = bx + ax * m * sp, y = by + ay * m * sp;
+    if (tr.at(Math.floor(x / TILE), Math.floor(y / TILE)) >= 128) pts.push({ x, y });
+  }
+  // lyhyessä haudassa loput ahtautuvat väleihin
+  for (let i = 0; pts.length < n; i++) {
+    const p = pts[i % Math.max(1, pts.length)] || { x: bx, y: by };
+    const off = (i % 2 ? -1 : 1) * 1.2;
+    pts.push({ x: p.x + ax * sp * 0.5 + ay * off, y: p.y + ay * sp * 0.5 + ax * off });
+  }
+  return pts;
+}
+
 export function drawUnit(g, u, d, t, opts) {
   const px = d.x * TILE, py = d.y * TILE, h = d.heading;
   const side = sideOf(u.owner);
-  const pts = formation(u, px, py, h, t);
+  const crouch = !!u.inTrench && !!opts.trench;
+  const pts = crouch ? trenchFormation(u, px, py, h, opts.trench) : formation(u, px, py, h, t);
   const fx = Math.cos(h), fy = Math.sin(h), rx = -fy, ry = fx;
 
   // valintarengas maahan
   if (opts.selected) {
-    const rad = u.men > 60 ? 19 : u.men > 25 ? 15 : 11;
+    const rel = (u.men || 0) / LIMITS.men;
+    const rad = rel > 0.6 ? 19 : rel > 0.25 ? 15 : 11;
     ls(g, 1.5, opts.own ? 0xfff2b0 : 0xff6a50, 0.95);
     g.strokeEllipse(px, py, rad * 2.1, rad * 1.6);
     fs(g, opts.own ? 0xfff2b0 : 0xff6a50, 0.12);
     g.fillEllipse(px, py, rad * 2.1, rad * 1.6);
   }
 
-  // kaivautuminen: kuoppa ja multavalli jokaiselle sotilaalle
-  if (u.entrenched) {
-    for (const p of pts) {
-      fs(g, 0x4b3b27, 0.75);
-      g.fillEllipse(p.x, p.y, 7, 6);
-      ls(g, 1.8, 0x9b845c, 0.95);
-      g.beginPath();
-      g.arc(p.x, p.y, 3.9, h - 1.2, h + 1.2, false);
-      g.strokePath();
+  if (crouch) {
+    drawCrouched(g, u, pts, fx, fy, rx, ry, side, t);
+  } else {
+    // varjot
+    fs(g, 0x000000, 0.28);
+    for (const p of pts) g.fillEllipse(p.x + 0.9, p.y + 1.1, 5.2, 4.2);
+
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      // kivääri
+      const sx = p.x + rx * 1.4 - fx * 0.6, sy = p.y + ry * 1.4 - fy * 0.6;
+      const ex = sx + fx * 4.2, ey = sy + fy * 4.2;
+      ls(g, 1, 0x3a2a18, 1);
+      g.lineBetween(sx, sy, ex, ey);
+      // reppu, hartiat, kypärä
+      fs(g, 0x4a4330, 1);
+      g.fillCircle(p.x - fx * 1.3, p.y - fy * 1.3, 1.25);
+      fs(g, side.uniform, 1);
+      g.fillCircle(p.x, p.y, 2.1);
+      fs(g, side.helmet, 1);
+      g.fillCircle(p.x + fx * 0.35, p.y + fy * 0.35, 1.45);
+      fs(g, 0xffffff, 0.25);
+      g.fillCircle(p.x + fx * 0.35 - 0.5, p.y + fy * 0.35 - 0.5, 0.55);
+      muzzle(g, u, i, ex, ey, fx, fy, t);
     }
   }
 
-  // varjot
-  fs(g, 0x000000, 0.28);
-  for (const p of pts) g.fillEllipse(p.x + 0.9, p.y + 1.1, 5.2, 4.2);
-
-  for (let i = 0; i < pts.length; i++) {
-    const p = pts[i];
-    // kivääri
-    const sx = p.x + rx * 1.4 - fx * 0.6, sy = p.y + ry * 1.4 - fy * 0.6;
-    const ex = sx + fx * 4.2, ey = sy + fy * 4.2;
-    ls(g, 1, 0x3a2a18, 1);
-    g.lineBetween(sx, sy, ex, ey);
-    // reppu, hartiat, kypärä
-    fs(g, 0x4a4330, 1);
-    g.fillCircle(p.x - fx * 1.3, p.y - fy * 1.3, 1.25);
-    fs(g, side.uniform, 1);
-    g.fillCircle(p.x, p.y, 2.1);
-    fs(g, side.helmet, 1);
-    g.fillCircle(p.x + fx * 0.35, p.y + fy * 0.35, 1.45);
-    fs(g, 0xffffff, 0.25);
-    g.fillCircle(p.x + fx * 0.35 - 0.5, p.y + fy * 0.35 - 0.5, 0.55);
-    // suuliekki
-    if (u.firing && ((Math.floor(t * 14) + i * 3) % 5 === 0)) {
-      fs(g, 0xffd36a, 0.95);
-      g.fillCircle(ex + fx * 0.8, ey + fy * 0.8, 1.4);
-      fs(g, 0xffffff, 0.9);
-      g.fillCircle(ex + fx * 0.6, ey + fy * 0.6, 0.6);
+  // kaivaminen: multaa lentää lapioista
+  if (u.digging || u.state === 'kaivaa') {
+    for (let i = 0; i < pts.length; i += 2) {
+      const p = pts[i];
+      const k = (t * 1.6 + i * 0.37) % 1;
+      const side2 = (i & 2) ? 1 : -1;
+      fs(g, 0x7a6040, 0.9 * (1 - k));
+      g.fillCircle(p.x + rx * side2 * (1.5 + k * 3), p.y + ry * side2 * (1.5 + k * 3) - Math.sin(k * Math.PI) * 3, 0.9);
     }
   }
 
@@ -127,22 +157,63 @@ export function drawUnit(g, u, d, t, opts) {
   }
 }
 
-/** Ruoka-, ammus- ja moraalipalkit oman yksikön yläpuolelle. */
+function muzzle(g, u, i, ex, ey, fx, fy, t) {
+  if (u.firing && ((Math.floor(t * 14) + i * 3) % 5 === 0)) {
+    fs(g, 0xffd36a, 0.95);
+    g.fillCircle(ex + fx * 0.8, ey + fy * 0.8, 1.4);
+    fs(g, 0xffffff, 0.9);
+    g.fillCircle(ex + fx * 0.6, ey + fy * 0.6, 0.6);
+  }
+}
+
+/** Kyyryssä haudassa: vain kypärä ja hartiat näkyvät, edessä rintavarustuksen säkit peittävät. */
+function drawCrouched(g, u, pts, fx, fy, rx, ry, side, t) {
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    // kivääri lepää rintavarustuksen päällä
+    const sx = p.x + rx * 1.0, sy = p.y + ry * 1.0;
+    const ex = sx + fx * 3.8, ey = sy + fy * 3.8;
+    ls(g, 0.9, 0x3a2a18, 1);
+    g.lineBetween(sx, sy, ex, ey);
+    // hartiat varjossa ja kypärä
+    fs(g, side.dark, 1);
+    g.fillCircle(p.x - fx * 0.3, p.y - fy * 0.3, 1.6);
+    fs(g, side.helmet, 1);
+    g.fillCircle(p.x + fx * 0.2, p.y + fy * 0.2, 1.35);
+    fs(g, 0xffffff, 0.22);
+    g.fillCircle(p.x + fx * 0.2 - 0.45, p.y + fy * 0.2 - 0.45, 0.45);
+    muzzle(g, u, i, ex, ey, fx, fy, t);
+  }
+  // rintavarustus sotilaiden edessä peittää vartalot osittain
+  for (const p of pts) {
+    const cx = p.x + fx * 2.0, cy = p.y + fy * 2.0;
+    fs(g, 0x6d5f3c, 1);
+    polyRot(g, cx, cy, Math.atan2(fy, fx), [[-0.9, -2.4], [0.9, -2.4], [0.9, 2.4], [-0.9, 2.4]]);
+    fs(g, 0xc0ac76, 1);
+    polyRot(g, cx, cy, Math.atan2(fy, fx), [[-0.6, -2.1], [0.6, -2.1], [0.6, -0.2], [-0.6, -0.2]]);
+    polyRot(g, cx, cy, Math.atan2(fy, fx), [[-0.6, 0.2], [0.6, 0.2], [0.6, 2.1], [-0.6, 2.1]]);
+  }
+}
+
+/** Ruoka-, ammus-, tarvike- ja moraalipalkit oman yksikön yläpuolelle. */
 export function drawUnitBars(g, u, d) {
-  const px = d.x * TILE, py = d.y * TILE - 16;
+  const px = d.x * TILE, py = d.y * TILE - 17;
   const w = 20, x0 = px - w / 2;
-  const vals = [
-    [Math.max(0, Math.min(1, (u.food ?? 0) / LIMITS.food)), CARGO_COLOR.ruoka],
-    [Math.max(0, Math.min(1, (u.ammo ?? 0) / LIMITS.ammo)), CARGO_COLOR.ammukset],
-    [Math.max(0, Math.min(1, (u.morale ?? 0) / LIMITS.morale)), 0xd9d4f2],
-  ];
+  const clamp = (v) => Math.max(0, Math.min(1, v));
+  const vals = [];
+  for (const k of RES_KEYS) {
+    const val = unitRes(u, k);
+    if (val === undefined || !UNIT_MAX[k]) continue;
+    vals.push([clamp(val / UNIT_MAX[k]), CARGO_COLOR[k] ?? 0xcccccc]);
+  }
+  vals.push([clamp((u.morale ?? 0) / LIMITS.morale), 0xd9d4f2]);
   A = 1;
   fs(g, 0x111008, 0.7);
-  g.fillRect(x0 - 1, py - 1, w + 2, vals.length * 3 + 1);
+  g.fillRect(x0 - 1, py - 1, w + 2, vals.length * 2.5 + 1);
   vals.forEach(([v, col], i) => {
     const low = v < 0.2;
     fs(g, low ? 0xe0533f : col, 1);
-    g.fillRect(x0, py + i * 3, Math.max(0.5, w * v), 2);
+    g.fillRect(x0, py + i * 2.5, Math.max(0.5, w * v), 1.7);
   });
 }
 
@@ -168,13 +239,17 @@ export function drawTruck(g, tr, d, t, opts) {
   rectRot(g, px, py, h, -6, -2.8, 1.6, 2.8);
   const cargo = tr.cargo;
   if (cargo) {
-    const food = cargo.ruoka || 0, ammo = cargo.ammukset || 0, tot = food + ammo;
+    let tot = 0;
+    for (const k of RES_KEYS) tot += cargo[k] || 0;
     if (tot > 0.01) {
       const fill = Math.max(0.25, Math.min(1, tot / LIMITS.truckCap));
       const len = 7 * fill, x0 = -5.6;
-      const fl = len * (food / tot);
-      if (fl > 0.05) { fs(g, CARGO_COLOR.ruoka, 1); rectRot(g, px, py, h, x0, -2.3, x0 + fl, 2.3); }
-      if (len - fl > 0.05) { fs(g, CARGO_COLOR.ammukset, 1); rectRot(g, px, py, h, x0 + fl, -2.3, x0 + len, 2.3); }
+      let x = x0;
+      for (const k of RES_KEYS) {
+        const l = len * ((cargo[k] || 0) / tot);
+        if (l > 0.05) { fs(g, CARGO_COLOR[k] ?? 0xcccccc, 1); rectRot(g, px, py, h, x, -2.3, x + l, 2.3); }
+        x += l;
+      }
       // laatikoiden saumat
       fs(g, 0x000000, 0.25);
       for (let x = x0 + 1.75; x < x0 + len; x += 1.75) rectRot(g, px, py, h, x, -2.3, x + 0.3, 2.3);
@@ -354,6 +429,39 @@ function drawFactory(g, cx, cy, t, producing) {
   }
 }
 
+function drawSawmill(g, cx, cy, t, producing) {
+  // tukkipiha ja sahahalli
+  fs(g, 0xa08c66, 0.9); g.fillRect(cx - 16, cy - 11, 31, 24);
+  // purupaljo
+  fs(g, 0xd8c08a, 1); g.fillEllipse(cx + 9, cy + 8, 9, 6);
+  fs(g, 0xc4aa72, 1); g.fillEllipse(cx + 9.5, cy + 8.5, 5, 3);
+  // pitkä sahahalli
+  roofGable(g, cx - 14, cy - 10, 22, 9, 0x8c7a5e, 0x725f45);
+  // tukkipinot: päätypuut ympyröinä
+  for (const [ox, oy] of [[-14, 2], [-7, 2]]) {
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3 - (r === 2 ? 1 : 0); c++) {
+        const x = cx + ox + c * 2.4 + (r === 2 ? 1.2 : 0), y = cy + oy + r * 2.2 + 1.2;
+        fs(g, 0x6e4a2a, 1); g.fillCircle(x, y, 1.2);
+        fs(g, 0xc9a26a, 1); g.fillCircle(x, y, 0.7);
+      }
+    }
+  }
+  // lautatapulit
+  fs(g, 0xb78f5c, 1); g.fillRect(cx + 1, cy + 1, 4, 9);
+  ls(g, 0.5, 0x5a4428, 1); for (let y = 3; y < 10; y += 2) g.lineBetween(cx + 1, cy + y, cx + 5, cy + y);
+  // höyrykoneen piippu
+  fs(g, 0x4a3328, 1); g.fillCircle(cx + 11, cy - 6, 2.2);
+  fs(g, 0x1e1a18, 1); g.fillCircle(cx + 11, cy - 6, 1.1);
+  if (producing) {
+    for (let i = 0; i < 3; i++) {
+      const k = (t * 0.3 + i / 3) % 1;
+      fs(g, 0x6a6660, 0.4 * (1 - k));
+      g.fillCircle(cx + 11 + k * 8, cy - 6 - k * 12, 1.6 + k * 3.5);
+    }
+  }
+}
+
 export function drawStructure(g, s, t, opts) {
   const cx = s.x * TILE, cy = s.y * TILE;
   A = s.visible === false ? 0.7 : 1;
@@ -370,6 +478,7 @@ export function drawStructure(g, s, t, opts) {
     case 'varikko': drawDepot(g, cx, cy, s.built ?? 1); break;
     case 'maatila': drawFarm(g, cx, cy); break;
     case 'tehdas': drawFactory(g, cx, cy, t, s.owner === 0 || s.owner === 1); break;
+    case 'saha': drawSawmill(g, cx, cy, t, s.owner === 0 || s.owner === 1); break;
     default: roofGable(g, cx - 8, cy - 8, 16, 16, 0x888888, 0x666666);
   }
   drawFlag(g, cx + 14, cy - 8, s.owner, t);
@@ -417,10 +526,7 @@ export function drawRoutes(g, routes, structById, t, selRoute) {
     x0 += nx + ux * 14; y0 += ny + uy * 14; x1 += nx - ux * 14; y1 += ny - uy * 14;
     const sel = r.id === selRoute;
     const w = sel ? 3 : 2;
-    const colors = r.blocked ? [0xe0533f]
-      : r.lasti === 'ruoka' ? [CARGO_COLOR.ruoka]
-      : r.lasti === 'ammukset' ? [CARGO_COLOR.ammukset]
-      : [CARGO_COLOR.ruoka, CARGO_COLOR.ammukset];
+    const colors = r.blocked ? [0xe0533f] : cargoKeys(r.lasti).map((k) => CARGO_COLOR[k] ?? 0xcccccc);
     g.lineStyle(w + 2.5, 0x14140c, sel ? 0.55 : 0.35);
     g.lineBetween(x0, y0, x1, y1);
     const speed = r.blocked ? 0 : (r.kaytossa > 0 ? 14 : 4);

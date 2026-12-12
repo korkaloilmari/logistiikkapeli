@@ -1,7 +1,8 @@
 // Phaser-scene: piirtää aktiivisen pelaajan näkymän, hoitaa syötteen, kameran ja tilat.
 
-import { TILE, SIDES, CARGO_ORDER } from './theme.js';
+import { TILE, TER, SIDES, CARGO_ORDER, LIMITS } from './theme.js';
 import { bakeTerrain, FogLayer } from './terrain.js';
+import { TrenchLayer, trenchLine, trenchInfo } from './trench.js';
 import * as D from './draw.js';
 
 const DRAG_PX = 5;          // tätä pidempi veto on laatikkovalinta
@@ -25,6 +26,7 @@ export class GameScene extends Phaser.Scene {
 
     bakeTerrain(this, map, 'maasto');
     this.add.image(0, 0, 'maasto').setOrigin(0, 0).setDepth(0);
+    this.trenches = new TrenchLayer(this, map, 0.5);
     this.gRoutes = this.add.graphics().setDepth(1);
     this.gStruct = this.add.graphics().setDepth(2);
     this.gUnits = this.add.graphics().setDepth(3);
@@ -36,7 +38,7 @@ export class GameScene extends Phaser.Scene {
     // Käyttöliittymän tila (ei osa simulaatiota)
     this.ui = {
       sel: null,          // { kind:'own', ids:Set } | { kind:'struct', id } | { kind:'enemy', id }
-      mode: null,         // null | 'rakenna' | 'reitti'
+      mode: null,         // null | 'rakenna' | 'reitti' | 'kaiva'
       routeFrom: null,    // reittitilan lähtörakennus
       selRoute: null,
       modeText: '',
@@ -46,7 +48,7 @@ export class GameScene extends Phaser.Scene {
     this.markers = [];
     this.keys = new Set();
     this.ptr = { sx: -1, sy: -1, inside: false };
-    this.drag = null;          // { kind:'box'|'pan', sx, sy, ... }
+    this.drag = null;          // { kind:'box'|'pan'|'line', sx, sy, ... }
     this.camMem = [null, null];
     this.lastBuildCheck = { key: '', res: { ok: false } };
 
@@ -130,7 +132,11 @@ export class GameScene extends Phaser.Scene {
     on(canvas, 'pointerdown', (e) => {
       const p = local(e);
       this.ptr.sx = p.sx; this.ptr.sy = p.sy; this.ptr.inside = true;
-      if (e.button === 0) {
+      if (this.ui.mode === 'kaiva' && (e.button === 0 || e.button === 2)) {
+        // kaivutila: vasen veto = hautalinja, oikea veto = suunnitelman peruutus
+        this.drag = { kind: 'line', op: e.button === 0 ? 'kaiva' : 'peru', button: e.button, sx: p.sx, sy: p.sy, ex: p.sx, ey: p.sy };
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* synteettinen osoitin */ }
+      } else if (e.button === 0) {
         this.drag = { kind: 'box', sx: p.sx, sy: p.sy, ex: p.sx, ey: p.sy, shift: e.shiftKey };
         try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* synteettinen osoitin */ }
       } else if (e.button === 1) {
@@ -147,7 +153,7 @@ export class GameScene extends Phaser.Scene {
       this.ptr.sx = p.sx; this.ptr.sy = p.sy;
       if (e.target === canvas) this.ptr.inside = true;
       if (!this.drag) return;
-      if (this.drag.kind === 'box') { this.drag.ex = p.sx; this.drag.ey = p.sy; }
+      if (this.drag.kind === 'box' || this.drag.kind === 'line') { this.drag.ex = p.sx; this.drag.ey = p.sy; }
       else if (this.drag.kind === 'pan') {
         const cam = this.cameras.main;
         cam.scrollX = this.drag.scrollX - (p.sx - this.drag.sx) / cam.zoom;
@@ -157,6 +163,15 @@ export class GameScene extends Phaser.Scene {
     on(window, 'pointerup', (e) => {
       if (!this.drag) return;
       const d = this.drag;
+      if (d.kind === 'line') {
+        if (e.button !== d.button) return;
+        this.drag = null;
+        const p = local(e);
+        d.ex = p.sx; d.ey = p.sy;
+        this.commitLine(d);
+        this.hud.dirty();
+        return;
+      }
       this.drag = null;
       if (d.kind === 'box' && e.button === 0) {
         const p = local(e);
@@ -207,10 +222,12 @@ export class GameScene extends Phaser.Scene {
       case 'j': this.action('pyyda', { v: 'jalkavaki' }); break;
       case 'k': this.action('pyyda', { v: 'kuormaauto' }); break;
       case 'r': this.action('uusi-reitti'); break;
+      case 't': this.action('kaiva'); break;
       case 'f': s.setRevealAll(!s.revealAll); this.fog.reset(); break;
       case 'h': this.hud.toggleHelp(); break;
       case 'Escape':
-        if (this.ui.mode) this.setMode(null);
+        if (this.drag && this.drag.kind === 'line') this.drag = null;
+        else if (this.ui.mode) this.setMode(null);
         else if (this.hud.helpOpen) this.hud.toggleHelp(false);
         else { this.ui.sel = null; this.ui.selRoute = null; }
         break;
@@ -233,9 +250,12 @@ export class GameScene extends Phaser.Scene {
       case 'rakenna':
         this.setMode(ui.mode === 'rakenna' ? null : 'rakenna');
         break;
+      case 'kaiva':
+        this.setMode(ui.mode === 'kaiva' ? null : 'kaiva');
+        break;
       case 'pyyda': {
         const r = this.send({ t: 'pyyda', tyyppi: data.v });
-        if (r.ok) this.note(data.v === 'jalkavaki' ? 'Kiväärikomppania pyydetty kotiasemalle.' : 'Kuorma-auto pyydetty kotiasemalle.');
+        if (r.ok) this.note(data.v === 'jalkavaki' ? 'Kiväärijoukkue pyydetty kotiasemalle.' : 'Kuorma-auto pyydetty kotiasemalle.');
         break;
       }
       case 'uusi-reitti': {
@@ -295,8 +315,53 @@ export class GameScene extends Phaser.Scene {
 
   setMode(mode) {
     this.ui.mode = mode;
+    if (this.drag && this.drag.kind === 'line') this.drag = null;
+    this.ui.lastLine = null;
     if (mode !== 'reitti') this.ui.routeFrom = null;
     this.ui.modeText = '';
+  }
+
+  // --- Kaivutila ---
+
+  /** Vedon päätepisteet ruutujen keskipisteinä (simulaatio käyttää floor-ruutuja). */
+  lineEnds(d) {
+    const a = this.toTile(d.sx, d.sy), b = this.toTile(d.ex, d.ey);
+    const c = (v, max) => Math.max(0, Math.min(max - 1, Math.floor(v))) + 0.5;
+    return { x1: c(a.x, this.W), y1: c(a.y, this.H), x2: c(b.x, this.W), y2: c(b.y, this.H) };
+  }
+
+  /** Esikatselun ruudut luokiteltuina: 'uusi' | 'suunniteltu' | 'valmis' | 'este'. */
+  linePreview(d, v) {
+    const e = this.lineEnds(d);
+    const key = `${d.op}|${e.x1},${e.y1},${e.x2},${e.y2}|${v.time}|${v.me}`;
+    if (this.linePrev && this.linePrev.key === key) return this.linePrev;
+    const terr = this.session.map.terrain, W = this.W;
+    const tiles = trenchLine(e.x1, e.y1, e.x2, e.y2).map((p) => {
+      const i = p.y * W + p.x;
+      const t = terr[i];
+      let cls;
+      if (t === TER.JOKI || t === TER.SILTA) cls = 'este';
+      else if (v.trench && v.trench[i] >= 255) cls = 'valmis';
+      else if (v.plan && v.plan[i]) cls = 'suunniteltu';
+      else cls = 'uusi';
+      return { x: p.x, y: p.y, cls };
+    });
+    const last = tiles[tiles.length - 1];
+    const cut = !last || last.x !== Math.floor(e.x2) || last.y !== Math.floor(e.y2);
+    this.linePrev = { key, ends: e, tiles, cut };
+    return this.linePrev;
+  }
+
+  commitLine(d) {
+    const e = this.lineEnds(d);
+    if (d.op === 'kaiva') {
+      const r = this.send({ t: 'kaivaHauta', ...e });
+      if (r.ok) this.ui.lastLine = 'Hautalinja merkitty. Lähellä olevat joukkueet kaivavat sen tarvikkeillaan.';
+    } else {
+      const r = this.send({ t: 'peruHauta', ...e });
+      if (r.ok) this.ui.lastLine = 'Suunnitelma peruttu. Jo kaivettu osa jää paikalleen.';
+    }
+    this.linePrev = null;
   }
 
   switchPlayer() {
@@ -363,7 +428,7 @@ export class GameScene extends Phaser.Scene {
         return;
       }
       if (hit.e.id === ui.routeFrom) { this.hud.toast('Valitse eri rakennus kuin lähtöpaikka.'); return; }
-      const r = this.send({ t: 'uusiReitti', mista: ui.routeFrom, minne: hit.e.id, lasti: 'molemmat' });
+      const r = this.send({ t: 'uusiReitti', mista: ui.routeFrom, minne: hit.e.id, lasti: CARGO_ORDER[0] });
       if (r.ok) {
         if (r.id !== undefined) ui.selRoute = r.id;
         this.note('Uusi reitti luotu.');
@@ -440,6 +505,9 @@ export class GameScene extends Phaser.Scene {
     const structById = new Map();
     for (const st of v.structures) structById.set(st.id, st);
 
+    // juoksuhaudat: piirretään vain, kun data muuttuu
+    this.trenches.update(v, nowMs);
+
     // reitit
     const gR = this.gRoutes;
     gR.clear();
@@ -469,7 +537,7 @@ export class GameScene extends Phaser.Scene {
       const d = this.disp.get(e.id);
       if (!d) continue;
       const selected = sel && ((sel.kind === 'own' && sel.ids.has(e.id)) || (sel.kind === 'enemy' && sel.id === e.id));
-      const opts = { selected, own: e.owner === me };
+      const opts = { selected, own: e.owner === me, trench: !isTruck && e.inTrench ? trenchInfo(v, this.W, this.H, d.x, d.y) : null };
       if (isTruck) D.drawTruck(gU, e, d, t, opts);
       else D.drawUnit(gU, e, d, t, opts);
     }
@@ -515,11 +583,13 @@ export class GameScene extends Phaser.Scene {
         const res = this.lastBuildCheck.res;
         D.drawGhostDepot(g, x, y, res.ok, t);
         ui.modeText = res.ok
-          ? 'Rakennustila: klikkaa rakentaaksesi varikon tähän &middot; <kbd>Esc</kbd> peruu'
+          ? `Rakennustila: klikkaa rakentaaksesi varikon tähän (${LIMITS.depotCost} tarviketta lähellä olevilta joukkueilta) &middot; <kbd>Esc</kbd> peruu`
           : `Rakennustila: <span class="vaara-teksti">${res.error || 'ei sallittu'}</span> &middot; <kbd>Esc</kbd> peruu`;
       } else {
         ui.modeText = 'Rakennustila: vie osoitin kartalle &middot; <kbd>Esc</kbd> peruu';
       }
+    } else if (ui.mode === 'kaiva') {
+      this.drawDigMode(g, v, t);
     } else if (ui.mode === 'reitti') {
       const from = structById.get(ui.routeFrom);
       if (!from || from.owner !== v.me) { this.setMode(null); return; }
@@ -538,6 +608,62 @@ export class GameScene extends Phaser.Scene {
         }
       }
     }
+  }
+
+  drawDigMode(g, v, t) {
+    const ui = this.ui;
+    const d = this.drag && this.drag.kind === 'line' ? this.drag : null;
+    const help = 'vasen veto = hautalinja, oikea veto = peru suunnitelma &middot; <kbd>Esc</kbd> poistuu';
+    if (!d) {
+      ui.modeText = `Kaivutila: ${help}` + (ui.lastLine ? ` <span class="himmea">&middot; ${ui.lastLine}</span>` : '');
+      if (this.ptr.inside) {
+        const w = this.toTile(this.ptr.sx, this.ptr.sy);
+        const x = Math.floor(w.x) * TILE, y = Math.floor(w.y) * TILE;
+        g.lineStyle(1.5, 0xfff2b0, 0.6 + 0.3 * Math.sin(t * 6));
+        g.strokeRect(x + 1, y + 1, TILE - 2, TILE - 2);
+      }
+      return;
+    }
+    const prev = this.linePreview(d, v);
+    const dig = d.op === 'kaiva';
+    const own = SIDES[v.me].light;
+    const COL = dig
+      ? { uusi: own, suunniteltu: own, valmis: 0x9a9a8a, este: 0xf0503c }
+      : { uusi: 0x9a9a8a, suunniteltu: 0xf0503c, valmis: 0x9a9a8a, este: 0x9a9a8a };
+    const counts = { uusi: 0, suunniteltu: 0, valmis: 0, este: 0 };
+    // yhdysviiva ruutujen keskipisteiden kautta
+    if (prev.tiles.length > 1) {
+      g.lineStyle(4, 0x14140c, 0.45);
+      g.beginPath();
+      prev.tiles.forEach((p, i) => (i ? g.lineTo : g.moveTo).call(g, (p.x + 0.5) * TILE, (p.y + 0.5) * TILE));
+      g.strokePath();
+    }
+    for (const p of prev.tiles) {
+      counts[p.cls]++;
+      const x = p.x * TILE, y = p.y * TILE, col = COL[p.cls];
+      const active = dig ? (p.cls === 'uusi' || p.cls === 'suunniteltu') : p.cls === 'suunniteltu';
+      g.fillStyle(col, active ? 0.38 : 0.14);
+      g.fillRect(x + 1, y + 1, TILE - 2, TILE - 2);
+      g.lineStyle(1.2, col, active ? 0.95 : 0.45);
+      g.strokeRect(x + 1, y + 1, TILE - 2, TILE - 2);
+      if (p.cls === 'este' || (!dig && !active)) {
+        // ohitettava ruutu: risti
+        g.lineStyle(1.2, col, 0.8);
+        g.lineBetween(x + 4, y + 4, x + TILE - 4, y + TILE - 4);
+        g.lineBetween(x + TILE - 4, y + 4, x + 4, y + TILE - 4);
+      }
+    }
+    const parts = [];
+    if (dig) {
+      parts.push(`Hautalinja: <b>${counts.uusi}</b> uutta ruutua`);
+      if (counts.suunniteltu) parts.push(`${counts.suunniteltu} jo suunniteltu`);
+      if (counts.valmis) parts.push(`${counts.valmis} valmiina`);
+      if (counts.este) parts.push(`<span class="vaara-teksti">${counts.este} joessa tai sillalla (ohitetaan)</span>`);
+    } else {
+      parts.push(`Peru suunnitelma: <b>${counts.suunniteltu}</b> ruutua`);
+    }
+    if (prev.cut) parts.push(`<span class="vaara-teksti">enintään ${LIMITS.lineMax} ruutua</span>`);
+    ui.modeText = parts.join(' &middot; ') + ' &middot; päästä irti hyväksyäksesi, <kbd>Esc</kbd> peruu';
   }
 
   scrollCamera(dt) {
