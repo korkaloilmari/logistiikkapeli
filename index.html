@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Huoltolinja</title>
+  <link rel="stylesheet" href="tyyli.css">
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.90.0/dist/phaser.min.js"></script>
+</head>
+<body>
+  <div id="peli"></div>
+
+  <div id="hud">
+    <div id="ylapalkki" class="paneeli"></div>
+    <div id="tilarivi"></div>
+    <div id="valinta" class="paneeli"></div>
+    <div id="reitit" class="paneeli"></div>
+    <div id="loki" class="paneeli"></div>
+    <div id="toast"></div>
+    <div id="ilmoitus"></div>
+    <div id="ohje" class="ikkuna" hidden></div>
+    <div id="voitto" class="ikkuna" hidden></div>
+  </div>
+
+  <div id="virhe" hidden></div>
+
+  <script>
+    // Näytetään käynnistysvirheet sivulla, ettei peli jää hiljaa mustaksi.
+    function naytaVirhe(teksti) {
+      var el = document.getElementById('virhe');
+      el.hidden = false;
+      el.textContent += teksti + '\n';
+    }
+    window.addEventListener('error', function (e) { naytaVirhe('Virhe: ' + (e.message || e)); });
+    window.addEventListener('unhandledrejection', function (e) { naytaVirhe('Virhe: ' + (e.reason && e.reason.stack || e.reason)); });
+    if (typeof Phaser === 'undefined') naytaVirhe('Phaser-kirjaston lataus CDN:stä epäonnistui.');
+  </script>
+  <script type="module" src="src/client/main.js"></script>
+</body>
+</html>

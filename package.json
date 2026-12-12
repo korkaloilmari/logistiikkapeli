@@ -1,0 +1,10 @@
+{
+  "name": "huoltolinja",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Selaimessa toimiva reaaliaikainen sotastrategiapeli, jossa painotetaan logistiikkaa.",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
